@@ -1,6 +1,5 @@
-<img width="2600" height="744" alt="XEquiem" src="https://github.com/user-attachments/assets/c94dc709-1577-496b-b98b-0e45985eb9fc" />
 # XEquiem - RE9 Iris Xe D3D12 compatibility proxy
-
+<img width="2600" height="744" alt="XEquiem" src="https://github.com/user-attachments/assets/c94dc709-1577-496b-b98b-0e45985eb9fc" />
 A Windows x64 `d3d12.dll` proxy for Resident Evil Requiem on Intel Iris Xe.
 
 ## What it does
