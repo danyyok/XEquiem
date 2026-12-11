@@ -1,0 +1,15 @@
+LIBRARY KERNEL32
+EXPORTS
+    LoadLibraryA
+    GetSystemDirectoryA
+    GetProcAddress
+    GetModuleHandleExA
+    GetModuleFileNameA
+    VirtualAlloc
+    VirtualFree
+    VirtualProtect
+    CreateFileA
+    WriteFile
+    CloseHandle
+    FreeLibrary
+

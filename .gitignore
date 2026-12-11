@@ -1,0 +1,12 @@
+/build/
+/target/
+*.obj
+*.lib
+*.exp
+*.pdb
+*.log
+*.dxbc
+*.dxil
+*.ll
+*.dmp
+/release-assets/
