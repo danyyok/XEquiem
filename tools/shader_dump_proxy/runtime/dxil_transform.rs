@@ -1,4 +1,4 @@
-﻿use core::ffi::c_void;
+use core::ffi::c_void;
 use core::{mem, ptr, slice};
 use core::sync::atomic::{AtomicUsize, Ordering};
 use core::hint::spin_loop;
@@ -1076,6 +1076,475 @@ fn dxbc_container_checksum(container: &[u8]) -> Option<[u8; 16]> {
     Some(digest)
 }
 
+
+// V65: exact-hash runtime mode=4 rewrite for drawMaterialID, cached after one
+// DXC assemble+validator pass. The transformed allocation is process-lifetime.
+static DRAW_MATERIAL_ID_GUARD_STAGE: AtomicUsize = AtomicUsize::new(0);
+static DRAW_MATERIAL_ID_MODE4_CACHE_STATE: AtomicUsize = AtomicUsize::new(0); // 0 empty, 1 building, 2 ready, 3 failed
+static DRAW_MATERIAL_ID_MODE4_CACHE_POINTER: AtomicUsize = AtomicUsize::new(0);
+static DRAW_MATERIAL_ID_MODE4_CACHE_LENGTH: AtomicUsize = AtomicUsize::new(0);
+static DRAW_MATERIAL_ID_MODE4_CACHE_MODE: AtomicUsize = AtomicUsize::new(0);
+static DRAW_MATERIAL_ID_MODE4_TRANSFORM_STAGE: AtomicUsize = AtomicUsize::new(0);
+static DRAW_MATERIAL_ID_MODE4_LAST_HR: AtomicUsize = AtomicUsize::new(0);
+static DRAW_MATERIAL_ID_RUNTIME_MODE: AtomicUsize = AtomicUsize::new(0);
+
+pub fn set_draw_material_mode(mode: usize) {
+    DRAW_MATERIAL_ID_RUNTIME_MODE.store(if mode == 2 || mode == 4 { mode } else { 0 }, Ordering::Release);
+}
+unsafe fn rewrite_draw_material_id_wave_loop_ir(
+    source: *mut u8,
+    length: usize,
+    a: *mut u8,
+    b: *mut u8,
+    capacity: usize,
+) -> Option<(*mut u8, usize)> {
+    DRAW_MATERIAL_ID_GUARD_STAGE.store(200, Ordering::Release);
+    let text = slice::from_raw_parts(source, length);
+    if !contains(text, b"EntryFunctionName: drawMaterialID")
+        || !contains(text, b"@dx.op.waveReadLaneFirst.i32")
+        || !contains(text, b"@dx.op.waveActiveBallot")
+        || !contains(text, b"  %148 = icmp slt i32 %147, 256")
+        || !contains(text, b"  br i1 %227, label %234, label %207")
+        || !contains(text, b"  %52 = extractvalue %dx.types.ResRet.i32 %51, 0")
+        || !contains(text, b"%117 = phi i32 [ 32766, %61 ], [ 32766, %41 ], [ %79, %98 ], [ %115, %100 ]")
+        || !contains(text, b"%118 = phi i32 [ 32766, %61 ], [ 32766, %41 ], [ %99, %98 ], [ %99, %100 ]")
+        || contains(text, b"%v48_heap_index_invalid")
+        || contains(text, b"%v50_heap_index_invalid")
+    {
+        DRAW_MATERIAL_ID_GUARD_STAGE.store(201, Ordering::Release);
+        return None;
+    }
+
+    let mode = DRAW_MATERIAL_ID_RUNTIME_MODE.load(Ordering::Acquire);
+    if mode != 2 && mode != 4 {
+        DRAW_MATERIAL_ID_GUARD_STAGE.store(202, Ordering::Release);
+        return None;
+    }
+
+    let first_length = match replace_once(
+        source,
+        length,
+        a,
+        capacity,
+        b"  %148 = icmp slt i32 %147, 256",
+        b"  %148 = icmp slt i32 %147, 32",
+    ) {
+        Some(value) => value,
+        None => {
+            DRAW_MATERIAL_ID_GUARD_STAGE.store(202, Ordering::Release);
+            return None;
+        }
+    };
+
+    let second_length = match replace_once(
+        a,
+        first_length,
+        b,
+        capacity,
+        b"  br i1 %227, label %234, label %207",
+        b"  %v50_draw_material_loop_limit = icmp uge i32 %212, 32\n  %v50_draw_material_loop_exit = or i1 %227, %v50_draw_material_loop_limit\n  br i1 %v50_draw_material_loop_exit, label %234, label %207",
+    ) {
+        Some(value) => value,
+        None => {
+            DRAW_MATERIAL_ID_GUARD_STAGE.store(203, Ordering::Release);
+            return None;
+        }
+    };
+
+    let heap_gate: &[u8] = if mode == 1 {
+        b"  %52 = extractvalue %dx.types.ResRet.i32 %51, 0\n  br i1 false, label %v50_heap_valid, label %116\nv50_heap_valid:"
+    } else {
+        b"  %52 = extractvalue %dx.types.ResRet.i32 %51, 0\n  %v50_heap_index_invalid = icmp eq i32 %50, -1\n  br i1 %v50_heap_index_invalid, label %116, label %v50_heap_valid\nv50_heap_valid:"
+    };
+
+    let guard_length = match replace_once(
+        b,
+        second_length,
+        a,
+        capacity,
+        b"  %52 = extractvalue %dx.types.ResRet.i32 %51, 0",
+        heap_gate,
+    ) {
+        Some(value) => value,
+        None => {
+            DRAW_MATERIAL_ID_GUARD_STAGE.store(204, Ordering::Release);
+            return None;
+        }
+    };
+
+    let phi117_length = match replace_once(
+        a,
+        guard_length,
+        b,
+        capacity,
+        b"%117 = phi i32 [ 32766, %61 ], [ 32766, %41 ], [ %79, %98 ], [ %115, %100 ]",
+        b"%117 = phi i32 [ 32766, %61 ], [ 32766, %41 ], [ 32766, %v50_heap_valid ], [ %79, %98 ], [ %115, %100 ]",
+    ) {
+        Some(value) => value,
+        None => {
+            DRAW_MATERIAL_ID_GUARD_STAGE.store(205, Ordering::Release);
+            return None;
+        }
+    };
+
+    let phi118_length = match replace_once(
+        b,
+        phi117_length,
+        a,
+        capacity,
+        b"%118 = phi i32 [ 32766, %61 ], [ 32766, %41 ], [ %99, %98 ], [ %99, %100 ]",
+        b"%118 = phi i32 [ 32766, %61 ], [ 32766, %41 ], [ 32766, %v50_heap_valid ], [ %99, %98 ], [ %99, %100 ]",
+    ) {
+        Some(value) => value,
+        None => {
+            DRAW_MATERIAL_ID_GUARD_STAGE.store(206, Ordering::Release);
+            return None;
+        }
+    };
+
+    let mut output_pointer = a;
+    let mut output_length = phi118_length;
+    if mode == 2 {
+        output_length = match replace_once(
+            a,
+            phi118_length,
+            b,
+            capacity,
+            b"  br i1 %195, label %196, label %254",
+            b"  br i1 false, label %196, label %254",
+        ) {
+            Some(value) => value,
+            None => {
+                DRAW_MATERIAL_ID_GUARD_STAGE.store(207, Ordering::Release);
+                return None;
+            }
+        };
+        output_pointer = b;
+    } else if mode == 3 {
+        output_length = match replace_once(
+            a,
+            phi118_length,
+            b,
+            capacity,
+            b"  call void @dx.op.rawBufferStore.i32(i32 140, %dx.types.Handle %251, i32 %250, i32 undef, i32 %30, i32 undef, i32 undef, i32 undef, i8 1, i32 4)  ; RawBufferStore(uav,index,elementOffset,value0,value1,value2,value3,mask,alignment)",
+            b"  ; V51 mode3: omit u1 append-list store only",
+        ) {
+            Some(value) => value,
+            None => {
+                DRAW_MATERIAL_ID_GUARD_STAGE.store(213, Ordering::Release);
+                return None;
+            }
+        };
+        output_length = match replace_once(
+            b,
+            output_length,
+            a,
+            capacity,
+            b"declare void @dx.op.rawBufferStore.i32(i32, %dx.types.Handle, i32, i32, i32, i32, i32, i32, i8, i32) #1",
+            b"; V51 mode3: omit unused rawBufferStore declaration",
+        ) {
+            Some(value) => value,
+            None => {
+                DRAW_MATERIAL_ID_GUARD_STAGE.store(217, Ordering::Release);
+                return None;
+            }
+        };
+        output_pointer = a;
+    } else if mode == 4 {
+        output_length = match replace_once(
+            a,
+            phi118_length,
+            b,
+            capacity,
+            b"  call void @dx.op.textureStore.i32(i32 67, %dx.types.Handle %253, i32 %23, i32 %24, i32 undef, i32 %247, i32 %247, i32 %247, i32 %247, i8 15)  ; TextureStore(srv,coord0,coord1,coord2,value0,value1,value2,value3,mask)",
+            b"  ; V51 mode4: omit u3 texture store only",
+        ) {
+            Some(value) => value,
+            None => {
+                DRAW_MATERIAL_ID_GUARD_STAGE.store(214, Ordering::Release);
+                return None;
+            }
+        };
+        output_length = match replace_once(
+            b,
+            output_length,
+            a,
+            capacity,
+            b"declare void @dx.op.textureStore.i32(i32, %dx.types.Handle, i32, i32, i32, i32, i32, i32, i32, i8) #1",
+            b"; V51 mode4: omit unused textureStore declaration",
+        ) {
+            Some(value) => value,
+            None => {
+                DRAW_MATERIAL_ID_GUARD_STAGE.store(218, Ordering::Release);
+                return None;
+            }
+        };
+        output_pointer = a;
+    } else if mode == 5 {
+        output_length = match replace_once(
+            a,
+            phi118_length,
+            b,
+            capacity,
+            b"  call void @dx.op.textureStore.i32(i32 67, %dx.types.Handle %253, i32 %23, i32 %24, i32 undef, i32 %247, i32 %247, i32 %247, i32 %247, i8 15)  ; TextureStore(srv,coord0,coord1,coord2,value0,value1,value2,value3,mask)\n",
+            b"  ; V52 moves the u3 write past the feedback block\n",
+        ) {
+            Some(value) => value,
+            None => {
+                DRAW_MATERIAL_ID_GUARD_STAGE.store(219, Ordering::Release);
+                return None;
+            }
+        };
+        output_length = match replace_once(
+            b,
+            output_length,
+            a,
+            capacity,
+            b"  %255 = uitofp i32 %192 to float",
+            b"  %v52_u3_index = phi i32 [ %247, %252 ], [ 0, %191 ]\n  %v52_u3_handle = call %dx.types.Handle @dx.op.annotateHandle(i32 216, %dx.types.Handle %3, %dx.types.ResourceProperties { i32 4098, i32 261 })  ; AnnotateHandle(res,props)  resource: RWTexture2D<U32>\n  br i1 %195, label %v52_write_u3, label %v52_after_u3\n\nv52_write_u3:\n  call void @dx.op.textureStore.i32(i32 67, %dx.types.Handle %v52_u3_handle, i32 %23, i32 %24, i32 undef, i32 %v52_u3_index, i32 %v52_u3_index, i32 %v52_u3_index, i32 %v52_u3_index, i8 15)  ; TextureStore(srv,coord0,coord1,coord2,value0,value1,value2,value3,mask)\n  br label %v52_after_u3\n\nv52_after_u3:\n  %255 = uitofp i32 %192 to float",
+        ) {
+            Some(value) => value,
+            None => {
+                DRAW_MATERIAL_ID_GUARD_STAGE.store(222, Ordering::Release);
+                return None;
+            }
+        };
+        output_length = match replace_once(
+            a,
+            output_length,
+            b,
+            capacity,
+            b"%258 = phi float [ %256, %254 ], [ 1.000000e+00, %0 ], [ 0x3FEFFFC000000000, %36 ], [ 1.000000e+00, %39 ]",
+            b"%258 = phi float [ %256, %v52_after_u3 ], [ 1.000000e+00, %0 ], [ 0x3FEFFFC000000000, %36 ], [ 1.000000e+00, %39 ]",
+        ) {
+            Some(value) => value,
+            None => {
+                DRAW_MATERIAL_ID_GUARD_STAGE.store(220, Ordering::Release);
+                return None;
+            }
+        };
+        output_pointer = b;
+    }
+
+    let output = slice::from_raw_parts(output_pointer, output_length);
+    if !contains(output, b"  %148 = icmp slt i32 %147, 32")
+        || !contains(output, b"icmp uge i32 %212, 32")
+        || !contains(output, b"br i1 %v50_draw_material_loop_exit, label %234, label %207")
+        || !contains(output, b"v50_heap_valid:")
+        || !contains(output, b"[ 32766, %v50_heap_valid ]")
+        || contains(output, b"br i1 %227, label %234, label %207")
+    {
+        DRAW_MATERIAL_ID_GUARD_STAGE.store(208, Ordering::Release);
+        return None;
+    }
+    if mode == 1 && !contains(output, b"br i1 false, label %v50_heap_valid, label %116") {
+        DRAW_MATERIAL_ID_GUARD_STAGE.store(209, Ordering::Release);
+        return None;
+    }
+    if mode != 1 && !contains(output, b"icmp eq i32 %50, -1") {
+        DRAW_MATERIAL_ID_GUARD_STAGE.store(210, Ordering::Release);
+        return None;
+    }
+    if mode == 2 && !contains(output, b"br i1 false, label %196, label %254") {
+        DRAW_MATERIAL_ID_GUARD_STAGE.store(211, Ordering::Release);
+        return None;
+    }
+    if mode != 2 && !contains(output, b"br i1 %195, label %196, label %254") {
+        DRAW_MATERIAL_ID_GUARD_STAGE.store(212, Ordering::Release);
+        return None;
+    }
+    if mode == 3
+        && (!contains(output, b"V51 mode3: omit u1 append-list store only")
+            || contains(output, b"call void @dx.op.rawBufferStore.i32(i32 140, %dx.types.Handle %251")
+            || contains(output, b"declare void @dx.op.rawBufferStore.i32(")
+            || !contains(output, b"call void @dx.op.textureStore.i32(i32 67, %dx.types.Handle %253"))
+    {
+        DRAW_MATERIAL_ID_GUARD_STAGE.store(215, Ordering::Release);
+        return None;
+    }
+    if mode == 4
+        && (!contains(output, b"V51 mode4: omit u3 texture store only")
+            || contains(output, b"call void @dx.op.textureStore.i32(i32 67, %dx.types.Handle %253")
+            || contains(output, b"declare void @dx.op.textureStore.i32(")
+            || !contains(output, b"call void @dx.op.rawBufferStore.i32(i32 140, %dx.types.Handle %251"))
+    {
+        DRAW_MATERIAL_ID_GUARD_STAGE.store(216, Ordering::Release);
+        return None;
+    }
+    if mode == 5
+        && (!contains(output, b"%v52_u3_index = phi i32 [ %247, %252 ], [ 0, %191 ]")
+            || !contains(output, b"br i1 %195, label %v52_write_u3, label %v52_after_u3")
+            || !contains(output, b"call void @dx.op.textureStore.i32(i32 67, %dx.types.Handle %v52_u3_handle, i32 %23, i32 %24, i32 undef, i32 %v52_u3_index")
+            || !contains(output, b"call void @dx.op.rawBufferStore.i32(i32 140, %dx.types.Handle %251"))
+    {
+        DRAW_MATERIAL_ID_GUARD_STAGE.store(221, Ordering::Release);
+        return None;
+    }
+    DRAW_MATERIAL_ID_GUARD_STAGE.store(206, Ordering::Release);
+    Some((output_pointer, output_length))
+}
+
+
+unsafe fn transform_shader_with_rewriter(
+    bytecode: *const u8,
+    bytecode_length: usize,
+    rewriter: unsafe fn(*mut u8, usize, *mut u8, *mut u8, usize) -> Option<(*mut u8, usize)>,
+) -> Option<PatchedShader> {
+    DRAW_MATERIAL_ID_MODE4_TRANSFORM_STAGE.store(100, Ordering::Release);
+    if bytecode.is_null()
+        || bytecode_length < 4
+        || bytecode_length > 67_108_864
+        || ptr::read_unaligned(bytecode as *const u32) != u32::from_le_bytes(*b"DXBC")
+    {
+        return None;
+    }
+    let context = DxcContext::new()?;
+
+    // IDxcCompiler3::Disassemble, vtable slot 4.
+    let disassemble = method::<Disassemble>(context.compiler.0, 4)?;
+    let input = DxcBuffer {
+        ptr: bytecode as *const c_void,
+        size: bytecode_length,
+        encoding: 0,
+    };
+    let mut disassembly_operation = ComPtr::null();
+    if disassemble(
+        context.compiler.0,
+        &input,
+        &IID_IDXC_RESULT,
+        disassembly_operation.out(),
+    ) < 0
+        || disassembly_operation.0.is_null()
+        || !operation_succeeded(disassembly_operation.0)
+    {
+        return None;
+    }
+    let disassembly_blob = result_blob(disassembly_operation.0)?;
+    let (disassembly, mut text_length) = blob_data(disassembly_blob.0)?;
+    while text_length > 0 && *disassembly.add(text_length - 1) == 0 {
+        text_length -= 1;
+    }
+    if text_length == 0 || text_length > 4_194_304 {
+        return None;
+    }
+
+    let scratch_capacity = text_length.checked_add(8192)?;
+    let scratch = ScratchBuffers {
+        a: VirtualAlloc(ptr::null_mut(), scratch_capacity, 0x3000, 0x04),
+        b: VirtualAlloc(ptr::null_mut(), scratch_capacity, 0x3000, 0x04),
+    };
+    if scratch.a.is_null() || scratch.b.is_null() {
+        return None;
+    }
+    ptr::copy_nonoverlapping(disassembly, scratch.a as *mut u8, text_length);
+    let transformed = rewriter(
+        scratch.a as *mut u8,
+        text_length,
+        scratch.b as *mut u8,
+        scratch.a as *mut u8,
+        scratch_capacity,
+    );
+    let (transformed_text, transformed_length) = transformed?;
+    DRAW_MATERIAL_ID_MODE4_TRANSFORM_STAGE.store(20, Ordering::Release);
+
+    let source_blob = create_text_blob(&context, transformed_text, transformed_length)?;
+    DRAW_MATERIAL_ID_MODE4_TRANSFORM_STAGE.store(23, Ordering::Release);
+    let candidate_blob = assemble(&context, source_blob.0)?;
+    DRAW_MATERIAL_ID_MODE4_TRANSFORM_STAGE.store(24, Ordering::Release);
+    drop(source_blob);
+    let validate = method::<Validate>(context.validator.0, 3)?;
+    let mut validation_operation = ComPtr::null();
+    let validation_hr = validate(context.validator.0, candidate_blob.0, 0, validation_operation.out());
+    if validation_hr < 0 {
+        DRAW_MATERIAL_ID_MODE4_LAST_HR.store(validation_hr as u32 as usize, Ordering::Release);
+        return None;
+    }
+    if validation_operation.0.is_null() || !operation_succeeded(validation_operation.0) {
+        DRAW_MATERIAL_ID_MODE4_TRANSFORM_STAGE.store(31, Ordering::Release);
+        return None;
+    }
+    DRAW_MATERIAL_ID_MODE4_TRANSFORM_STAGE.store(22, Ordering::Release);
+
+    let (candidate, candidate_length) = blob_data(candidate_blob.0)?;
+    let allocation = VirtualAlloc(ptr::null_mut(), candidate_length, 0x3000, 0x04);
+    if allocation.is_null() {
+        return None;
+    }
+    ptr::copy_nonoverlapping(candidate, allocation as *mut u8, candidate_length);
+    let output = core::slice::from_raw_parts_mut(allocation as *mut u8, candidate_length);
+    let checksum = match dxbc_container_checksum(output) {
+        Some(value) => value,
+        None => {
+            let _ = VirtualFree(allocation, 0, 0x8000);
+            return None;
+        }
+    };
+    output[4..20].copy_from_slice(&checksum);
+    Some(PatchedShader {
+        allocation,
+        length: candidate_length,
+        owned: true,
+    })
+}
+
+unsafe fn transform_draw_material_id_shader(bytecode: *const u8, bytecode_length: usize, mode: usize) -> Option<PatchedShader> {
+    set_draw_material_mode(mode);
+    DRAW_MATERIAL_ID_GUARD_STAGE.store(100, Ordering::Release);
+    DRAW_MATERIAL_ID_MODE4_TRANSFORM_STAGE.store(100, Ordering::Release);
+    DRAW_MATERIAL_ID_MODE4_LAST_HR.store(0x80004005u32 as usize, Ordering::Release);
+    let result = transform_shader_with_rewriter(bytecode, bytecode_length, rewrite_draw_material_id_wave_loop_ir);
+    if result.is_some() {
+        DRAW_MATERIAL_ID_GUARD_STAGE.store(0, Ordering::Release);
+        DRAW_MATERIAL_ID_MODE4_TRANSFORM_STAGE.store(0, Ordering::Release);
+    }
+    result
+}
+
+pub fn draw_material_id_failure_info() -> (usize, usize, u32) {
+    (
+        DRAW_MATERIAL_ID_MODE4_TRANSFORM_STAGE.load(Ordering::Acquire),
+        DRAW_MATERIAL_ID_GUARD_STAGE.load(Ordering::Acquire),
+        DRAW_MATERIAL_ID_MODE4_LAST_HR.load(Ordering::Acquire) as u32,
+    )
+}
+pub unsafe fn draw_material_id_replacement(bytecode: *const c_void, bytecode_length: usize, mode: usize) -> Option<&'static [u8]> {
+    if mode != 2 && mode != 4 { return None; }
+    loop {
+        match DRAW_MATERIAL_ID_MODE4_CACHE_STATE.load(Ordering::Acquire) {
+            2 => {
+                if DRAW_MATERIAL_ID_MODE4_CACHE_MODE.load(Ordering::Acquire) != mode { return None; }
+                let pointer = DRAW_MATERIAL_ID_MODE4_CACHE_POINTER.load(Ordering::Acquire) as *const u8;
+                let length = DRAW_MATERIAL_ID_MODE4_CACHE_LENGTH.load(Ordering::Acquire);
+                if pointer.is_null() || length == 0 || (pointer as usize & 3) != 0 { return None; }
+                return Some(slice::from_raw_parts(pointer, length));
+            }
+            3 => return None,
+            1 => core::hint::spin_loop(),
+            _ => {
+                if DRAW_MATERIAL_ID_MODE4_CACHE_STATE.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                    let generated = transform_draw_material_id_shader(bytecode as *const u8, bytecode_length, mode);
+                    let Some(mut generated) = generated else {
+                        DRAW_MATERIAL_ID_MODE4_CACHE_STATE.store(3, Ordering::Release);
+                        return None;
+                    };
+                    let pointer = generated.bytecode() as usize;
+                    let length = generated.length();
+                    if pointer == 0 || length == 0 || (pointer & 3) != 0 {
+                        DRAW_MATERIAL_ID_GUARD_STAGE.store(401, Ordering::Release);
+                        DRAW_MATERIAL_ID_MODE4_CACHE_STATE.store(3, Ordering::Release);
+                        return None;
+                    }
+                    DRAW_MATERIAL_ID_MODE4_CACHE_LENGTH.store(length, Ordering::Release);
+                    DRAW_MATERIAL_ID_MODE4_CACHE_POINTER.store(pointer, Ordering::Release);
+                    DRAW_MATERIAL_ID_MODE4_CACHE_MODE.store(mode, Ordering::Release);
+                    generated.owned = false;
+                    DRAW_MATERIAL_ID_MODE4_CACHE_STATE.store(2, Ordering::Release);
+                    return Some(slice::from_raw_parts(pointer as *const u8, length));
+                }
+            }
+        }
+    }
+}
 unsafe fn transform_shader(bytecode: *const u8, bytecode_length: usize) -> Option<PatchedShader> {
     LAST_FAIL_STAGE.store(100, Ordering::Release);
     if bytecode.is_null()

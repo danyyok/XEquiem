@@ -1,4 +1,4 @@
-﻿#![no_std]
+#![no_std]
 #![allow(non_snake_case)]
 #![allow(dead_code)]
 
@@ -6,7 +6,7 @@ use core::ffi::c_void;
 use core::arch::global_asm;
 use core::panic::PanicInfo;
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 global_asm!(r#"
     .text
@@ -56,6 +56,12 @@ global_asm!(r#"
 
 #[path = "runtime/dxil_transform.rs"]
 mod runtime_transform;
+#[path = "runtime/nop_matcher.rs"]
+mod nop_matcher;
+#[path = "runtime/release_config.rs"]
+mod release_config;
+#[path = "runtime/release_nop.rs"]
+mod release_nop;
 
 // Apply the runtime transformations to selected shader hashes and compile the
 // authored ROV pixel replacement from HLSL in memory. Other shaders pass through.
@@ -66,6 +72,19 @@ mod pixel_shader_patch {
         }
         super::runtime_transform::rov_pixel_replacement()
     }
+}
+
+const NOP_COMPUTE_DXIL: &[u8] = include_bytes!("candidates/nop_compute.dxil");
+const NOP_PIXEL_DXIL: &[u8] = include_bytes!("candidates/nop_pixel.dxil");
+
+fn compute_nop_bytecode() -> ShaderBytecode {
+    ShaderBytecode { pShaderBytecode: NOP_COMPUTE_DXIL.as_ptr() as *const c_void, BytecodeLength: NOP_COMPUTE_DXIL.len() }
+}
+
+// Keep the original V25 transform module call surface while sharing the exact
+// SHA-256 implementation with the offline matcher verification harness.
+fn sha256(input: &[u8]) -> [u8; 32] {
+    nop_matcher::sha256(input)
 }
 
 fn is_dynamic_compute_target(hash: &[u8; 32]) -> bool {
@@ -264,6 +283,13 @@ extern "system" {
         written: *mut u32,
         overlapped: *mut c_void,
     ) -> i32;
+    fn ReadFile(
+        file: Handle,
+        buffer: *mut c_void,
+        bytes: u32,
+        read: *mut u32,
+        overlapped: *mut c_void,
+    ) -> i32;
     fn CloseHandle(file: Handle) -> i32;
     fn FreeLibrary(module: Handle) -> i32;
 }
@@ -282,12 +308,28 @@ static ORIGINAL_LOAD_COMPUTE_PIPELINE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_CREATE_PIPELINE_STATE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_LOAD_PIPELINE: AtomicUsize = AtomicUsize::new(0);
 static VIRTUAL_QUERY_PROC: AtomicUsize = AtomicUsize::new(0);
+static V64_CONFIG_STATE: AtomicUsize = AtomicUsize::new(0);
+static V64_NOP_CS_STATE: AtomicUsize = AtomicUsize::new(0);
+static V64_NOP_PS_STATE: AtomicUsize = AtomicUsize::new(0);
+static V64_NOP_CS_COUNT: AtomicUsize = AtomicUsize::new(0);
+static V64_NOP_PS_COUNT: AtomicUsize = AtomicUsize::new(0);
+static RELEASE_NOP_CS_BUILTIN_COUNT: AtomicUsize = AtomicUsize::new(0);
+static RELEASE_NOP_PS_BUILTIN_COUNT: AtomicUsize = AtomicUsize::new(0);
+static RELEASE_DRAW_MAT_MODE: AtomicUsize = AtomicUsize::new(2);
+static RELEASE_USE_BUILTIN_NOP: AtomicBool = AtomicBool::new(true);
+static RELEASE_LOG_ENABLED: AtomicBool = AtomicBool::new(false);
+const RELEASE_NOP_HIT_WORDS: usize = (release_nop::MAX_COMBINED_NOP_HASHES + 63) / 64;
+static RELEASE_NOP_CS_HIT_MASKS: [AtomicU64; RELEASE_NOP_HIT_WORDS] = [const { AtomicU64::new(0) }; RELEASE_NOP_HIT_WORDS];
+static RELEASE_NOP_PS_HIT_MASKS: [AtomicU64; RELEASE_NOP_HIT_WORDS] = [const { AtomicU64::new(0) }; RELEASE_NOP_HIT_WORDS];
 static SEEN_LOCK: AtomicBool = AtomicBool::new(false);
 static PIPELINE_STREAM_CALL_REPORTED: AtomicBool = AtomicBool::new(false);
 static PIPELINE_LIBRARY_STREAM_CALL_REPORTED: AtomicBool = AtomicBool::new(false);
 static PIXEL_GPS_PATCH_LOGGED: AtomicBool = AtomicBool::new(false);
 static PIXEL_LOAD_GPS_PATCH_LOGGED: AtomicBool = AtomicBool::new(false);
 static PIXEL_STREAM_PATCH_LOGGED: AtomicBool = AtomicBool::new(false);
+static DRAW_MATERIAL_ID_LOAD_PIPELINE_LOGGED: AtomicBool = AtomicBool::new(false);
+static DRAW_MATERIAL_ID_CREATE_PIPELINE_LOGGED: AtomicBool = AtomicBool::new(false);
+static DRAW_MATERIAL_ID_RUNTIME_RESULT_LOGGED: AtomicBool = AtomicBool::new(false);
 static WAVE_DIAG_LOGGED: AtomicBool = AtomicBool::new(false);
 static mut PATCH_LOGGED: [[u8; 2]; 12] = [[0; 2]; 12];
 // Keep separate budgets so a flood of unique compute shaders cannot suppress
@@ -295,16 +337,36 @@ static mut PATCH_LOGGED: [[u8; 2]; 12] = [[0; 2]; 12];
 static mut SEEN_HASHES: [[[u8; 32]; 2048]; 2] = [[[0; 32]; 2048]; 2];
 static SEEN_COUNTS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 const INVALID_HANDLE: usize = usize::MAX;
+const GENERIC_READ: u32 = 0x80000000;
 const GENERIC_WRITE: u32 = 0x40000000;
 const FILE_APPEND_DATA: u32 = 0x00000004;
 const FILE_SHARE_READ_WRITE: u32 = 0x00000003;
 const CREATE_NEW: u32 = 1;
+const CREATE_ALWAYS: u32 = 2;
 const OPEN_ALWAYS: u32 = 4;
+const OPEN_EXISTING: u32 = 3;
 const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
 const PAGE_EXECUTE_READWRITE: u32 = 0x40;
 const MEM_COMMIT_RESERVE: u32 = 0x3000;
 const MEM_RELEASE: u32 = 0x8000;
 const PAGE_READWRITE: u32 = 0x04;
+const V64_CONFIG_BUFFER_SIZE: usize = 4096;
+const V64_LIST_FILE_CAPACITY: usize = 65_536;
+const DRAW_MATERIAL_ID_SHA256: [u8; 32] = [
+    0x35,0xf2,0xeb,0x3a,0x09,0x72,0xb2,0x6e,0x42,0xc1,0x06,0xb9,0x15,0x26,0x2a,0x34,
+    0x4e,0x1c,0x68,0xca,0x06,0xcf,0xb2,0x60,0x68,0xe1,0x91,0x3d,0xe9,0x71,0x3c,0x33,
+];
+static mut V64_CONFIG_BUFFER: [u8; V64_CONFIG_BUFFER_SIZE] = [0; V64_CONFIG_BUFFER_SIZE];
+static mut V64_NOP_CS_FILE: [u8; 260] = [0; 260];
+static mut V64_NOP_PS_FILE: [u8; 260] = [0; 260];
+static mut V64_NOP_CS_HASHES: [[u8; 32]; release_nop::MAX_COMBINED_NOP_HASHES] =
+    [[0; 32]; release_nop::MAX_COMBINED_NOP_HASHES];
+static mut V64_NOP_PS_HASHES: [[u8; 32]; release_nop::MAX_COMBINED_NOP_HASHES] =
+    [[0; 32]; release_nop::MAX_COMBINED_NOP_HASHES];
+static mut RELEASE_NOP_EXTERNAL_SCRATCH: [[u8; 32]; nop_matcher::MAX_EXTERNAL_NOP_HASHES] =
+    [[0; 32]; nop_matcher::MAX_EXTERNAL_NOP_HASHES];
+static mut V64_NOP_CS_PATH_LEN: usize = 0;
+static mut V64_NOP_PS_PATH_LEN: usize = 0;
 const IID_ID3D12_DEVICE2: Guid = Guid {
     data1: 0x30baa41e,
     data2: 0xb15b,
@@ -453,6 +515,192 @@ unsafe fn open_relative_file(name: &[u8], access: u32, creation: u32) -> Handle 
     )
 }
 
+unsafe fn reset_log_file() {
+    let file = open_relative_file(b"d3d12_proxy.log", GENERIC_WRITE, CREATE_ALWAYS);
+    if !file.is_null() && file as usize != INVALID_HANDLE {
+        let _ = CloseHandle(file);
+    }
+}
+
+unsafe fn read_nop_file(path: *const u8, path_len: usize) -> (*mut u8, usize) {
+    if path_len == 0 || path_len >= 260 {
+        return (ptr::null_mut(), 0);
+    }
+    let file = open_relative_file(core::slice::from_raw_parts(path, path_len), GENERIC_READ, OPEN_EXISTING);
+    if file.is_null() || file as usize == INVALID_HANDLE {
+        return (ptr::null_mut(), 0);
+    }
+    let buffer = VirtualAlloc(ptr::null_mut(), V64_LIST_FILE_CAPACITY, MEM_COMMIT_RESERVE, PAGE_READWRITE) as *mut u8;
+    if buffer.is_null() {
+        let _ = CloseHandle(file);
+        return (ptr::null_mut(), 0);
+    }
+    let mut read = 0u32;
+    let ok = ReadFile(file, buffer as *mut c_void, V64_LIST_FILE_CAPACITY as u32, &mut read, ptr::null_mut()) != 0;
+    let _ = CloseHandle(file);
+    if !ok {
+        let _ = VirtualFree(buffer as *mut c_void, 0, MEM_RELEASE);
+        return (ptr::null_mut(), 0);
+    }
+    (buffer, (read as usize).min(V64_LIST_FILE_CAPACITY))
+}
+
+unsafe fn load_release_nop_list(
+    path: *const u8,
+    path_len: usize,
+    use_builtin: bool,
+    builtins: &[[u8; 32]],
+    output: *mut [[u8; 32]; release_nop::MAX_COMBINED_NOP_HASHES],
+) -> (usize, usize, usize) {
+    let (allocation, length) = read_nop_file(path, path_len);
+    let bytes = if allocation.is_null() {
+        &[][..]
+    } else {
+        core::slice::from_raw_parts(allocation, length)
+    };
+    let result = release_nop::merge_list(
+        bytes,
+        use_builtin,
+        builtins,
+        &mut *ptr::addr_of_mut!(RELEASE_NOP_EXTERNAL_SCRATCH),
+        &mut *output,
+    );
+    if !allocation.is_null() {
+        let _ = VirtualFree(allocation as *mut c_void, 0, MEM_RELEASE);
+    }
+    result
+}
+
+unsafe fn load_release_config_once() -> (usize, bool, usize, usize, usize, usize, bool) {
+    let mut config = nop_matcher::ConfigValues::defaults();
+    let mut options = release_config::Options::defaults();
+    let file = open_relative_file(b"xequiem.ini", GENERIC_READ, OPEN_EXISTING);
+    if !file.is_null() && file as usize != INVALID_HANDLE {
+        let buffer = ptr::addr_of_mut!(V64_CONFIG_BUFFER).cast::<u8>();
+        let mut read = 0u32;
+        let ok = ReadFile(
+            file,
+            buffer as *mut c_void,
+            V64_CONFIG_BUFFER_SIZE as u32,
+            &mut read,
+            ptr::null_mut(),
+        ) != 0;
+        let _ = CloseHandle(file);
+        if ok && read != 0 {
+            let bytes = core::slice::from_raw_parts(buffer, (read as usize).min(V64_CONFIG_BUFFER_SIZE));
+            nop_matcher::parse_config_bytes(bytes, &mut config);
+            options = release_config::parse(bytes);
+        }
+    }
+    ptr::copy_nonoverlapping(config.cs_path.as_ptr(), ptr::addr_of_mut!(V64_NOP_CS_FILE).cast::<u8>(), 260);
+    ptr::copy_nonoverlapping(config.ps_path.as_ptr(), ptr::addr_of_mut!(V64_NOP_PS_FILE).cast::<u8>(), 260);
+    V64_NOP_CS_PATH_LEN = config.cs_len;
+    V64_NOP_PS_PATH_LEN = config.ps_len;
+    RELEASE_DRAW_MAT_MODE.store(options.draw_mat_mode, Ordering::Release);
+    RELEASE_USE_BUILTIN_NOP.store(options.use_builtin_nop, Ordering::Release);
+    RELEASE_LOG_ENABLED.store(options.log, Ordering::Release);
+    runtime_transform::set_draw_material_mode(options.draw_mat_mode);
+    if options.log {
+        reset_log_file();
+    }
+
+    V64_NOP_CS_STATE.store(1, Ordering::Release);
+    let (cs_count, cs_builtin, _) = load_release_nop_list(
+        ptr::addr_of!(V64_NOP_CS_FILE).cast::<u8>(),
+        V64_NOP_CS_PATH_LEN,
+        options.use_builtin_nop,
+        &release_nop::BUILTIN_CS,
+        ptr::addr_of_mut!(V64_NOP_CS_HASHES),
+    );
+    V64_NOP_CS_COUNT.store(cs_count, Ordering::Release);
+    RELEASE_NOP_CS_BUILTIN_COUNT.store(cs_builtin, Ordering::Release);
+    V64_NOP_CS_STATE.store(2, Ordering::Release);
+    V64_NOP_PS_STATE.store(1, Ordering::Release);
+    let (ps_count, ps_builtin, _) = load_release_nop_list(
+        ptr::addr_of!(V64_NOP_PS_FILE).cast::<u8>(),
+        V64_NOP_PS_PATH_LEN,
+        options.use_builtin_nop,
+        &release_nop::BUILTIN_PS,
+        ptr::addr_of_mut!(V64_NOP_PS_HASHES),
+    );
+    V64_NOP_PS_COUNT.store(ps_count, Ordering::Release);
+    RELEASE_NOP_PS_BUILTIN_COUNT.store(ps_builtin, Ordering::Release);
+    V64_NOP_PS_STATE.store(2, Ordering::Release);
+    (options.draw_mat_mode, options.use_builtin_nop, cs_count, cs_builtin, ps_count, ps_builtin, options.log)
+}
+
+fn ensure_v64_config() {
+    loop {
+        match V64_CONFIG_STATE.load(Ordering::Acquire) {
+            2 => return,
+            1 => core::hint::spin_loop(),
+            _ => {
+                if V64_CONFIG_STATE.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                    let summary = unsafe { load_release_config_once() };
+                    V64_CONFIG_STATE.store(2, Ordering::Release);
+                    if RELEASE_LOG_ENABLED.load(Ordering::Acquire) {
+                        unsafe { append_release_config_summary(summary); }
+                    }
+                    return;
+                }
+            }
+        }
+    }
+}
+
+fn release_nop_cs_slot(hash: &[u8; 32]) -> Option<usize> {
+    ensure_v64_config();
+    let count = V64_NOP_CS_COUNT.load(Ordering::Acquire).min(release_nop::MAX_COMBINED_NOP_HASHES);
+    if count == 0 { return None; }
+    unsafe {
+        let entries = core::slice::from_raw_parts(
+            ptr::addr_of!(V64_NOP_CS_HASHES).cast::<[u8; 32]>(), count,
+        );
+        nop_matcher::find_index(hash, entries)
+    }
+}
+
+fn release_nop_ps_slot(hash: &[u8; 32]) -> Option<usize> {
+    ensure_v64_config();
+    let count = V64_NOP_PS_COUNT.load(Ordering::Acquire).min(release_nop::MAX_COMBINED_NOP_HASHES);
+    if count == 0 { return None; }
+    unsafe {
+        let entries = core::slice::from_raw_parts(
+            ptr::addr_of!(V64_NOP_PS_HASHES).cast::<[u8; 32]>(), count,
+        );
+        nop_matcher::find_index(hash, entries)
+    }
+}
+
+unsafe fn log_release_nop_hit(stage: &[u8], hash: &[u8; 32], route: &[u8], slot: usize) {
+    if !RELEASE_LOG_ENABLED.load(Ordering::Acquire) || slot >= release_nop::MAX_COMBINED_NOP_HASHES { return; }
+    let word = slot / 64;
+    let bit = 1u64 << (slot % 64);
+    let masks = if stage == b"cs" { &RELEASE_NOP_CS_HIT_MASKS } else { &RELEASE_NOP_PS_HIT_MASKS };
+    if masks[word].fetch_or(bit, Ordering::AcqRel) & bit != 0 { return; }
+
+    let mut line = [0u8; 192];
+    line[..14].copy_from_slice(b"nop_hit stage=");
+    let mut at = 14usize;
+    line[at..at + stage.len()].copy_from_slice(stage); at += stage.len();
+    line[at..at + 8].copy_from_slice(b" sha256="); at += 8;
+    let mut hex = [0u8; 64];
+    hex32(hash, &mut hex);
+    line[at..at + 64].copy_from_slice(&hex); at += 64;
+    line[at..at + 7].copy_from_slice(b" route="); at += 7;
+    line[at..at + route.len()].copy_from_slice(route); at += route.len();
+    line[at..at + 2].copy_from_slice(b"\r\n"); at += 2;
+    append_log(&line[..at]);
+}
+
+fn v66_draw_mat_mode() -> usize {
+    if V64_CONFIG_STATE.load(Ordering::Acquire) == 2 {
+        return RELEASE_DRAW_MAT_MODE.load(Ordering::Acquire);
+    }
+    ensure_v64_config();
+    RELEASE_DRAW_MAT_MODE.load(Ordering::Acquire)
+}
+
 unsafe fn get_device2_from_pipeline_library(library: *mut c_void) -> Option<*mut c_void> {
     if library.is_null() { return None; }
     let vtable = *(library as *mut *mut *mut c_void);
@@ -540,6 +788,12 @@ unsafe fn dump_shader(_name: &[u8], _bytes: *const u8, _length: usize) -> bool {
 }
 
 unsafe fn append_log(line: &[u8]) {
+    if V64_CONFIG_STATE.load(Ordering::Acquire) != 2 {
+        ensure_v64_config();
+    }
+    if !RELEASE_LOG_ENABLED.load(Ordering::Acquire) {
+        return;
+    }
     let file = open_relative_file(b"d3d12_proxy.log", FILE_APPEND_DATA, OPEN_ALWAYS);
     if file.is_null() || file as usize == INVALID_HANDLE {
         return;
@@ -548,6 +802,39 @@ unsafe fn append_log(line: &[u8]) {
     let _ = CloseHandle(file);
 }
 
+fn push_decimal_usize(mut value: usize, out: &mut [u8], at: &mut usize) {
+    let mut digits = [0u8; 24];
+    let mut count = 0usize;
+    loop {
+        digits[count] = b'0' + (value % 10) as u8;
+        count += 1;
+        value /= 10;
+        if value == 0 { break; }
+    }
+    for index in (0..count).rev() { out[*at] = digits[index]; *at += 1; }
+}
+
+unsafe fn append_release_config_summary(summary: (usize, bool, usize, usize, usize, usize, bool)) {
+    let (mode, use_builtin, cs_total, cs_builtin, ps_total, ps_builtin, log) = summary;
+    let mut line = [0u8; 192];
+    let mut at = 0usize;
+    line[at..at + 21].copy_from_slice(b"config draw_mat_mode="); at += 21;
+    push_decimal_usize(mode, &mut line, &mut at);
+    line[at..at + 13].copy_from_slice(b" use_builtin="); at += 13;
+    push_decimal_usize(usize::from(use_builtin), &mut line, &mut at);
+    line[at..at + 14].copy_from_slice(b" nop_cs_total="); at += 14;
+    push_decimal_usize(cs_total, &mut line, &mut at);
+    line[at..at + 16].copy_from_slice(b" nop_cs_builtin="); at += 16;
+    push_decimal_usize(cs_builtin, &mut line, &mut at);
+    line[at..at + 14].copy_from_slice(b" nop_ps_total="); at += 14;
+    push_decimal_usize(ps_total, &mut line, &mut at);
+    line[at..at + 16].copy_from_slice(b" nop_ps_builtin="); at += 16;
+    push_decimal_usize(ps_builtin, &mut line, &mut at);
+    line[at..at + 5].copy_from_slice(b" log="); at += 5;
+    push_decimal_usize(usize::from(log), &mut line, &mut at);
+    line[at..at + 2].copy_from_slice(b"\r\n"); at += 2;
+    append_log(&line[..at]);
+}
 fn hex32(hash: &[u8; 32], out: &mut [u8; 64]) {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     for i in 0..32 {
@@ -648,6 +935,52 @@ unsafe fn log_shader_diag(route: &[u8], phase: &[u8], hash: &[u8; 32], hr: Optio
     append_log(&line[..at]);
 }
 
+unsafe fn log_draw_material_id_result(mode: usize, bytes: &[u8], valid: bool) {
+    if !RELEASE_LOG_ENABLED.load(Ordering::Acquire) {
+        return;
+    }
+    let mut line = [0u8; 256];
+    let mut at = 0usize;
+    let target = b"DRAW_MATERIAL_ID_MODE phase=";
+    line[at..at + target.len()].copy_from_slice(target); at += target.len();
+    if valid {
+        let phase = b"runtime-transform";
+        line[at..at + phase.len()].copy_from_slice(phase); at += phase.len();
+        let mode_marker = b" mode=";
+        line[at..at + mode_marker.len()].copy_from_slice(mode_marker); at += mode_marker.len();
+        push_decimal_usize(mode, &mut line, &mut at);
+        let marker = b" size=";
+        line[at..at + marker.len()].copy_from_slice(marker); at += marker.len();
+        push_decimal_usize(bytes.len(), &mut line, &mut at);
+        let marker = b" validation=dxil-validated sha256=";
+        line[at..at + marker.len()].copy_from_slice(marker); at += marker.len();
+        let hash = nop_matcher::sha256(bytes);
+        let mut hex = [0u8; 64];
+        hex32(&hash, &mut hex);
+        line[at..at + 64].copy_from_slice(&hex); at += 64;
+        let aligned = (bytes.as_ptr() as usize & 3) == 0;
+        let marker: &[u8] = if aligned { b" aligned=1" } else { b" aligned=0" };
+        line[at..at + marker.len()].copy_from_slice(marker); at += marker.len();
+    } else {
+        let phase = b"transform-failed";
+        line[at..at + phase.len()].copy_from_slice(phase); at += phase.len();
+        let mode_marker = b" mode=";
+        line[at..at + mode_marker.len()].copy_from_slice(mode_marker); at += mode_marker.len();
+        push_decimal_usize(mode, &mut line, &mut at);
+        let (transform_stage, rewrite_stage, hr) = runtime_transform::draw_material_id_failure_info();
+        let marker = b" reason=transform-stage-";
+        line[at..at + marker.len()].copy_from_slice(marker); at += marker.len();
+        push_decimal_usize(transform_stage, &mut line, &mut at);
+        let marker = b" rewrite-stage-";
+        line[at..at + marker.len()].copy_from_slice(marker); at += marker.len();
+        push_decimal_usize(rewrite_stage, &mut line, &mut at);
+        let marker = b" hr=0x";
+        line[at..at + marker.len()].copy_from_slice(marker); at += marker.len();
+        push_hex_u32(hr, &mut line, &mut at);
+    }
+    line[at..at + 2].copy_from_slice(b"\r\n"); at += 2;
+    append_log(&line[..at]);
+}
 unsafe fn should_log_patch(hash: &[u8; 32], _route: usize) -> bool {
     runtime_transform::is_wave_size_target(hash)
         && WAVE_DIAG_LOGGED.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok()
@@ -701,7 +1034,7 @@ unsafe fn is_readable_range(address: *const c_void, length: usize) -> bool {
         && end <= region_end
 }
 
-unsafe fn pixel_patch_for_shader(shader: ShaderBytecode) -> Option<([u8; 32], &'static [u8])> {
+unsafe fn pixel_patch_for_shader(shader: ShaderBytecode, route: &[u8]) -> Option<([u8; 32], &'static [u8])> {
     if shader.pShaderBytecode.is_null()
         || shader.BytecodeLength < 4
         || shader.BytecodeLength > 67_108_864
@@ -711,24 +1044,51 @@ unsafe fn pixel_patch_for_shader(shader: ShaderBytecode) -> Option<([u8; 32], &'
     {
         return None;
     }
-    let hash = sha256(core::slice::from_raw_parts(
+    // Gate the DrawMaterialID comparison before hashing/transform dispatch.
+    // External NOP and V25 ROV matching still use the one normal SHA-256 below.
+    let draw_mat_mode = v66_draw_mat_mode();
+    let hash = nop_matcher::sha256(core::slice::from_raw_parts(
         shader.pShaderBytecode as *const u8,
         shader.BytecodeLength,
     ));
+    if let Some(slot) = release_nop_ps_slot(&hash) {
+        log_release_nop_hit(b"ps", &hash, route, slot);
+        return Some((hash, NOP_PIXEL_DXIL));
+    }
+    if draw_mat_mode != 0 && hash == DRAW_MATERIAL_ID_SHA256 {
+        match runtime_transform::draw_material_id_replacement(
+            shader.pShaderBytecode,
+            shader.BytecodeLength,
+            draw_mat_mode,
+        ) {
+            Some(replacement) => {
+                if !DRAW_MATERIAL_ID_RUNTIME_RESULT_LOGGED.swap(true, Ordering::AcqRel) {
+                    log_draw_material_id_result(draw_mat_mode, replacement, true);
+                }
+                return Some((hash, replacement));
+            }
+            None => {
+                if !DRAW_MATERIAL_ID_RUNTIME_RESULT_LOGGED.swap(true, Ordering::AcqRel) {
+                    log_draw_material_id_result(draw_mat_mode, &[], false);
+                }
+                return None;
+            }
+        }
+    }
     pixel_shader_patch::find(&hash).map(|replacement| (hash, replacement))
 }
-
 #[repr(C, align(8))]
 struct GraphicsPipelineDescCopy([u64; 82]);
 
 unsafe fn clone_graphics_desc_with_pixel_patch(
     desc: *const GraphicsPipelineStateDescHead,
+    route: &[u8],
 ) -> Option<(GraphicsPipelineDescCopy, [u8; 32], ShaderBytecode)> {
     if desc.is_null() {
         return None;
     }
     let head = ptr::read_unaligned(desc);
-    let (hash, replacement) = pixel_patch_for_shader(head.PS)?;
+    let (hash, replacement) = pixel_patch_for_shader(head.PS, route)?;
     let replacement_shader = ShaderBytecode {
         pShaderBytecode: replacement.as_ptr() as *const c_void,
         BytecodeLength: replacement.len(),
@@ -751,6 +1111,7 @@ unsafe fn clone_graphics_desc_with_pixel_patch(
 
 unsafe fn clone_pipeline_stream_with_pixel_patch(
     desc: *const PipelineStateStreamDesc,
+    route: &[u8],
 ) -> Option<(PipelineStateStreamDesc, *mut c_void, [u8; 32], ShaderBytecode)> {
     if desc.is_null() {
         return None;
@@ -785,7 +1146,7 @@ unsafe fn clone_pipeline_stream_with_pixel_patch(
                 return None;
             }
             let shader = ptr::read_unaligned(source.add(offset + payload_offset) as *const ShaderBytecode);
-            if let Some((hash, replacement)) = pixel_patch_for_shader(shader) {
+            if let Some((hash, replacement)) = pixel_patch_for_shader(shader, route) {
                 target = Some((offset + payload_offset, hash, replacement));
             }
         }
@@ -839,16 +1200,34 @@ unsafe fn clone_pipeline_stream_with_pixel_patch(
     ))
 }
 
+enum ComputeStreamReplacement {
+    ExternalNop,
+    V25Dynamic(runtime_transform::PatchedShader),
+}
+
+impl ComputeStreamReplacement {
+    fn bytecode(&self) -> ShaderBytecode {
+        match self {
+            Self::ExternalNop => compute_nop_bytecode(),
+            Self::V25Dynamic(shader) => ShaderBytecode {
+                pShaderBytecode: shader.bytecode(),
+                BytecodeLength: shader.length(),
+            },
+        }
+    }
+}
+
 unsafe fn clone_pipeline_stream_with_compute_patch(
     desc: *const PipelineStateStreamDesc,
-) -> Option<(PipelineStateStreamDesc, *mut c_void, [u8; 32], runtime_transform::PatchedShader)> {
+    route: &[u8],
+) -> Option<(PipelineStateStreamDesc, *mut c_void, [u8; 32], ComputeStreamReplacement)> {
     if desc.is_null() { return None; }
     let stream = ptr::read_unaligned(desc);
     let size = stream.SizeInBytes;
-    if size < 24 || size % 8 != 0 || size > 1_048_576 || !is_readable_range(stream.pPipelineStateSubobjectStream, size) { return None; }
+    if size < 24 || size % 8 != 0 || size > 1_048_576 { return None; }
 
     let source = stream.pPipelineStateSubobjectStream as *const u8;
-    let mut target: Option<(usize, [u8; 32], runtime_transform::PatchedShader)> = None;
+    let mut target: Option<(usize, [u8; 32], ComputeStreamReplacement)> = None;
     let mut cached_pso_offset = None;
     let mut offset = 0usize;
     while offset < size {
@@ -864,13 +1243,15 @@ unsafe fn clone_pipeline_stream_with_compute_patch(
             if !shader.pShaderBytecode.is_null()
                 && shader.BytecodeLength >= 4
                 && shader.BytecodeLength <= 67_108_864
-                && is_readable_range(shader.pShaderBytecode, shader.BytecodeLength)
                 && ptr::read_unaligned(shader.pShaderBytecode as *const u32) == u32::from_le_bytes(*b"DXBC")
             {
-                let hash = sha256(core::slice::from_raw_parts(shader.pShaderBytecode as *const u8, shader.BytecodeLength));
-                if is_dynamic_compute_target(&hash) {
+                let hash = nop_matcher::sha256(core::slice::from_raw_parts(shader.pShaderBytecode as *const u8, shader.BytecodeLength));
+                if let Some(slot) = release_nop_cs_slot(&hash) {
+                    log_release_nop_hit(b"cs", &hash, route, slot);
+                    target = Some((offset + payload_offset, hash, ComputeStreamReplacement::ExternalNop));
+                } else if is_dynamic_compute_target(&hash) {
                     let replacement = runtime_transform::transform_target(&hash, shader.pShaderBytecode, shader.BytecodeLength)?;
-                    target = Some((offset + payload_offset, hash, replacement));
+                    target = Some((offset + payload_offset, hash, ComputeStreamReplacement::V25Dynamic(replacement)));
                 }
             }
         }
@@ -887,7 +1268,7 @@ unsafe fn clone_pipeline_stream_with_compute_patch(
     ptr::copy_nonoverlapping(source, allocation as *mut u8, size);
     ptr::write_unaligned(
         (allocation as *mut u8).add(shader_offset) as *mut ShaderBytecode,
-        ShaderBytecode { pShaderBytecode: replacement.bytecode(), BytecodeLength: replacement.length() },
+        replacement.bytecode(),
     );
     if let Some(cached_offset) = cached_pso_offset {
         ptr::write_unaligned((allocation as *mut u8).add(cached_offset) as *mut *const c_void, ptr::null());
@@ -930,36 +1311,7 @@ fn pipeline_stream_payload_layout(kind: u32) -> Option<(usize, usize)> {
 }
 
 unsafe fn record_pipeline_state_stream(desc: *const PipelineStateStreamDesc, hr: HResult) {
-    if desc.is_null() {
-        return;
-    }
-    let stream = ptr::read_unaligned(desc);
-    let size = stream.SizeInBytes;
-    if size < 24 || size > 1_048_576 || !is_readable_range(stream.pPipelineStateSubobjectStream, size) {
-        return;
-    }
-
-    // Pipeline stream subobjects are 8-byte aligned. The shader subobject
-    // payload is a D3D12_SHADER_BYTECODE (pointer + length) after its type tag.
-    // Scan aligned boundaries and verify the DXBC signature before hashing so
-    // unrelated subobject payloads cannot be mistaken for shader bytecode.
-    let base = stream.pPipelineStateSubobjectStream as *const u8;
-    let mut offset = 0usize;
-    while offset <= size - 24 {
-        let kind = ptr::read_unaligned(base.add(offset) as *const u32);
-        if kind == 2 || kind == 6 {
-            let shader = ptr::read_unaligned(base.add(offset + 8) as *const ShaderBytecode);
-            if shader.BytecodeLength >= 4
-                && shader.BytecodeLength <= 67_108_864
-                && is_readable_range(shader.pShaderBytecode, shader.BytecodeLength)
-                && ptr::read_unaligned(shader.pShaderBytecode as *const u32) == u32::from_le_bytes(*b"DXBC")
-            {
-                // Stream scanning is heuristic; don't report an unverified root signature.
-                record_shader(if kind == 2 { b'P' } else { b'C' }, shader, hr, 0);
-            }
-        }
-        offset += 8;
-    }
+    let _ = (desc, hr);
 }
 
 unsafe extern "system" fn hooked_CreateComputePipelineState(
@@ -981,10 +1333,22 @@ unsafe extern "system" fn hooked_CreateComputePipelineState(
             && ptr::read_unaligned(shader.pShaderBytecode as *const u32)
                 == u32::from_le_bytes(*b"DXBC")
         {
-            let hash = sha256(core::slice::from_raw_parts(
+            let hash = nop_matcher::sha256(core::slice::from_raw_parts(
                 shader.pShaderBytecode as *const u8,
                 shader.BytecodeLength,
             ));
+            if let Some(slot) = release_nop_cs_slot(&hash) {
+                log_release_nop_hit(b"cs", &hash, b"CPS", slot);
+                let mut patched_desc = ptr::read(desc);
+                patched_desc.CS = compute_nop_bytecode();
+                patched_desc.pCachedBlob = ptr::null();
+                patched_desc.CachedBlobSize = 0;
+                let hr = call(this, &patched_desc, iid, output);
+                if hr < 0 {
+                    record_shader(b'C', patched_desc.CS, hr, patched_desc.pRootSignature as usize);
+                }
+                return hr;
+            }
             if is_dynamic_compute_target(&hash) {
                 let first = should_log_patch(&hash, 0);
                 let route = dynamic_compute_route(&hash, 0);
@@ -1036,7 +1400,7 @@ unsafe extern "system" fn hooked_CreateGraphicsPipelineState(
         return 0x80004005u32 as i32;
     }
     let call: RealCreateGraphicsPipelineState = core::mem::transmute(original);
-    if let Some((patched, hash, shader)) = clone_graphics_desc_with_pixel_patch(desc) {
+    if let Some((patched, hash, shader)) = clone_graphics_desc_with_pixel_patch(desc, b"GPS") {
         let first = !PIXEL_GPS_PATCH_LOGGED.swap(true, Ordering::AcqRel);
         if first {
             log_shader_diag(b"GPS-patch-rov32", b"before", &hash, None);
@@ -1107,7 +1471,7 @@ unsafe extern "system" fn hooked_LoadGraphicsPipeline(
         return 0x80004005u32 as i32;
     }
     let call: RealLoadGraphicsPipeline = core::mem::transmute(original);
-    if let Some((patched, hash, shader)) = clone_graphics_desc_with_pixel_patch(desc) {
+    if let Some((patched, hash, shader)) = clone_graphics_desc_with_pixel_patch(desc, b"GPS") {
         let first = !PIXEL_LOAD_GPS_PATCH_LOGGED.swap(true, Ordering::AcqRel);
         if first {
             log_shader_diag(b"LoadGPS-patch-rov32", b"before", &hash, None);
@@ -1170,10 +1534,27 @@ unsafe extern "system" fn hooked_LoadComputePipeline(
             && ptr::read_unaligned(shader.pShaderBytecode as *const u32)
                 == u32::from_le_bytes(*b"DXBC")
         {
-            let hash = sha256(core::slice::from_raw_parts(
+            let hash = nop_matcher::sha256(core::slice::from_raw_parts(
                 shader.pShaderBytecode as *const u8,
                 shader.BytecodeLength,
             ));
+            if let Some(slot) = release_nop_cs_slot(&hash) {
+                log_release_nop_hit(b"cs", &hash, b"LoadCPS", slot);
+                let mut patched_desc = ptr::read(desc);
+                patched_desc.CS = compute_nop_bytecode();
+                patched_desc.pCachedBlob = ptr::null();
+                patched_desc.CachedBlobSize = 0;
+                let library_hr = call(this, name, &patched_desc, iid, output);
+                let final_hr = if library_hr < 0 {
+                    create_compute_fallback_from_library(this, &patched_desc, iid, output).unwrap_or(library_hr)
+                } else {
+                    library_hr
+                };
+                if final_hr < 0 {
+                    record_shader(b'C', patched_desc.CS, final_hr, patched_desc.pRootSignature as usize);
+                }
+                return final_hr;
+            }
             if is_dynamic_compute_target(&hash) {
                 let first = should_log_patch(&hash, 1);
                 let route = dynamic_compute_route(&hash, 1);
@@ -1234,7 +1615,18 @@ unsafe extern "system" fn hooked_CreatePipelineState(
     }
     let call: RealCreatePipelineState = core::mem::transmute(original);
     log_stream_targets(desc, b"before", None);
-    if let Some((patched_stream, allocation, hash, _replacement)) = clone_pipeline_stream_with_compute_patch(desc) {
+    if let Some((patched_stream, allocation, hash, replacement)) = clone_pipeline_stream_with_compute_patch(desc, b"StreamPSO") {
+        if matches!(&replacement, ComputeStreamReplacement::ExternalNop) {
+            let hr = call(this, &patched_stream, iid, output);
+            log_stream_targets(desc, b"after", Some(hr));
+            if !PIPELINE_STREAM_CALL_REPORTED.swap(true, Ordering::AcqRel) {
+                append_log(b"wrapper_device2_pipeline_stream_called\r\n");
+            }
+            record_pipeline_state_stream(&patched_stream, hr);
+            if hr < 0 { record_shader(b'C', compute_nop_bytecode(), hr, 0); }
+            let _ = VirtualFree(allocation, 0, 0x8000);
+            return hr;
+        }
         let route = dynamic_compute_route(&hash, 2);
         let first = should_log_patch(&hash, 2);
         if first { log_shader_diag(route, b"before", &hash, None); }
@@ -1249,16 +1641,19 @@ unsafe extern "system" fn hooked_CreatePipelineState(
         return hr;
     }
     if let Some((patched_stream, allocation, hash, shader)) =
-        clone_pipeline_stream_with_pixel_patch(desc)
+        clone_pipeline_stream_with_pixel_patch(desc, b"StreamPSO")
     {
-        let first = !PIXEL_STREAM_PATCH_LOGGED.swap(true, Ordering::AcqRel);
-        if first {
-            log_shader_diag(b"StreamGPS-patch-rov32", b"before", &hash, None);
-        }
+        let draw_mode = v66_draw_mat_mode();
+        let draw_patch = draw_mode != 0 && hash == DRAW_MATERIAL_ID_SHA256;
+        let first = if draw_patch {
+            !DRAW_MATERIAL_ID_CREATE_PIPELINE_LOGGED.swap(true, Ordering::AcqRel)
+        } else {
+            !PIXEL_STREAM_PATCH_LOGGED.swap(true, Ordering::AcqRel)
+        };
+        let route: &[u8] = if draw_patch { if draw_mode == 2 { b"StreamGPS-patch-mode2" } else { b"StreamGPS-patch-mode4" } } else { b"StreamGPS-patch-rov32" };
+        if first { log_shader_diag(route, b"before", &hash, None); }
         let hr = call(this, &patched_stream, iid, output);
-        if first {
-            log_shader_diag(b"StreamGPS-patch-rov32", b"after", &hash, Some(hr));
-        }
+        if first { log_shader_diag(route, b"after", &hash, Some(hr)); }
         log_stream_targets(desc, b"after", Some(hr));
         if !PIPELINE_STREAM_CALL_REPORTED.swap(true, Ordering::AcqRel) {
             append_log(b"wrapper_device2_pipeline_stream_called\r\n");
@@ -1290,7 +1685,22 @@ unsafe extern "system" fn hooked_LoadPipeline(
         return 0x80004005u32 as i32;
     }
     let call: RealLoadPipeline = core::mem::transmute(original);
-    if let Some((patched_stream, allocation, hash, _replacement)) = clone_pipeline_stream_with_compute_patch(desc) {
+    if let Some((patched_stream, allocation, hash, replacement)) = clone_pipeline_stream_with_compute_patch(desc, b"LoadStream") {
+        if matches!(&replacement, ComputeStreamReplacement::ExternalNop) {
+            let mut hr = call(this, name, &patched_stream, iid, output);
+            if hr < 0 {
+                if let Some(fallback_hr) = create_stream_fallback_from_library(this, &patched_stream, iid, output) {
+                    hr = fallback_hr;
+                }
+            }
+            if !PIPELINE_LIBRARY_STREAM_CALL_REPORTED.swap(true, Ordering::AcqRel) {
+                append_log(b"wrapper_pipeline_library1_stream_called\r\n");
+            }
+            record_pipeline_state_stream(&patched_stream, hr);
+            if hr < 0 { record_shader(b'C', compute_nop_bytecode(), hr, 0); }
+            let _ = VirtualFree(allocation, 0, 0x8000);
+            return hr;
+        }
         let route = dynamic_compute_route(&hash, 3);
         let first = should_log_patch(&hash, 3);
         if first { log_shader_diag(route, b"before", &hash, None); }
@@ -1312,22 +1722,33 @@ unsafe extern "system" fn hooked_LoadPipeline(
         return hr;
     }
     if let Some((patched_stream, allocation, hash, shader)) =
-        clone_pipeline_stream_with_pixel_patch(desc)
+        clone_pipeline_stream_with_pixel_patch(desc, b"LoadStream")
     {
-        let first = !PIXEL_STREAM_PATCH_LOGGED.swap(true, Ordering::AcqRel);
+        let draw_mode = v66_draw_mat_mode();
+        let draw_patch = draw_mode != 0 && hash == DRAW_MATERIAL_ID_SHA256;
+        let first = if draw_patch {
+            !DRAW_MATERIAL_ID_LOAD_PIPELINE_LOGGED.swap(true, Ordering::AcqRel)
+        } else {
+            !PIXEL_STREAM_PATCH_LOGGED.swap(true, Ordering::AcqRel)
+        };
+        let route: &[u8] = if draw_patch {
+            if draw_mode == 2 { b"LoadStreamGPS-patch-mode2" } else { b"LoadStreamGPS-patch-mode4" }
+        } else {
+            b"LoadStreamGPS-patch-rov32"
+        };
         if first {
-            log_shader_diag(b"LoadStreamGPS-patch-rov32", b"before", &hash, None);
+            log_shader_diag(route, b"before", &hash, None);
         }
         let mut hr = call(this, name, &patched_stream, iid, output);
         if first {
-            log_shader_diag(b"LoadStreamGPS-patch-rov32", b"library-load", &hash, Some(hr));
+            log_shader_diag(route, b"library-load", &hash, Some(hr));
         }
         if hr < 0 {
             if let Some(fallback_hr) = create_stream_fallback_from_library(this, &patched_stream, iid, output) {
                 hr = fallback_hr;
-                if first { log_shader_diag(b"LoadStreamGPS-patch-rov32", b"direct-fallback", &hash, Some(hr)); }
+                if first { log_shader_diag(route, b"direct-fallback", &hash, Some(hr)); }
             } else if first {
-                log_shader_diag(b"LoadStreamGPS-patch-rov32", b"fallback-unavailable", &hash, Some(hr));
+                log_shader_diag(route, b"fallback-unavailable", &hash, Some(hr));
             }
         }
         if !PIPELINE_LIBRARY_STREAM_CALL_REPORTED.swap(true, Ordering::AcqRel) {
@@ -1789,67 +2210,3 @@ pub unsafe extern "system" fn D3D12SerializeVersionedRootSignature(
     call(desc, blob, error_blob)
 }
 
-fn sha256(input: &[u8]) -> [u8; 32] {
-    const K: [u32; 64] = [
-        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
-        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
-        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
-        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
-        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
-        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
-        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
-        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2,
-    ];
-    let mut state = [0x6a09e667u32,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
-    let mut chunks = input.chunks_exact(64);
-    for chunk in &mut chunks {
-        let block: &[u8; 64] = chunk.try_into().unwrap_or(&[0u8; 64]);
-        sha256_compress(&mut state, block, &K);
-    }
-    let remainder = chunks.remainder();
-    let bit_length = (input.len() as u64).wrapping_mul(8);
-    let mut tail = [0u8; 128];
-    tail[..remainder.len()].copy_from_slice(remainder);
-    tail[remainder.len()] = 0x80;
-    let final_len = if remainder.len() < 56 { 64 } else { 128 };
-    tail[final_len - 8..final_len].copy_from_slice(&bit_length.to_be_bytes());
-    for chunk in tail[..final_len].chunks_exact(64) {
-        let block: &[u8; 64] = chunk.try_into().unwrap_or(&[0u8; 64]);
-        sha256_compress(&mut state, block, &K);
-    }
-    let mut result = [0u8; 32];
-    for i in 0..8 {
-        result[i * 4..i * 4 + 4].copy_from_slice(&state[i].to_be_bytes());
-    }
-    result
-}
-
-fn sha256_compress(state: &mut [u32; 8], block: &[u8; 64], k: &[u32; 64]) {
-    let mut w = [0u32; 64];
-    for i in 0..16 {
-        let j = i * 4;
-        w[i] = u32::from_be_bytes([block[j], block[j + 1], block[j + 2], block[j + 3]]);
-    }
-    for i in 16..64 {
-        let x = w[i - 15];
-        let y = w[i - 2];
-        let s0 = x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3);
-        let s1 = y.rotate_right(17) ^ y.rotate_right(19) ^ (y >> 10);
-        w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
-    }
-    let mut a=state[0]; let mut b=state[1]; let mut c=state[2]; let mut d=state[3];
-    let mut e=state[4]; let mut f=state[5]; let mut g=state[6]; let mut h=state[7];
-    for i in 0..64 {
-        let s1=e.rotate_right(6)^e.rotate_right(11)^e.rotate_right(25);
-        let ch=(e&f)^(!e&g);
-        let t1=h.wrapping_add(s1).wrapping_add(ch).wrapping_add(k[i]).wrapping_add(w[i]);
-        let s0=a.rotate_right(2)^a.rotate_right(13)^a.rotate_right(22);
-        let maj=(a&b)^(a&c)^(b&c);
-        let t2=s0.wrapping_add(maj);
-        h=g; g=f; f=e; e=d.wrapping_add(t1); d=c; c=b; b=a; a=t1.wrapping_add(t2);
-    }
-    state[0]=state[0].wrapping_add(a); state[1]=state[1].wrapping_add(b);
-    state[2]=state[2].wrapping_add(c); state[3]=state[3].wrapping_add(d);
-    state[4]=state[4].wrapping_add(e); state[5]=state[5].wrapping_add(f);
-    state[6]=state[6].wrapping_add(g); state[7]=state[7].wrapping_add(h);
-}

@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Stop'
 $repoRoot = $PSScriptRoot
 $sourceDir = Join-Path $repoRoot 'tools\shader_dump_proxy'
 $buildDir = Join-Path $repoRoot 'build'
@@ -24,3 +24,4 @@ if ($LASTEXITCODE -ne 0) { throw "Kernel32 import library generation failed with
 if ($LASTEXITCODE -ne 0) { throw "DLL link failed with exit code $LASTEXITCODE" }
 
 Get-FileHash -Algorithm SHA256 -LiteralPath $outputDll | Select-Object Path, Hash
+

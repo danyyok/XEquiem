@@ -10,6 +10,7 @@ EXPORTS
     VirtualProtect
     CreateFileA
     WriteFile
+    ReadFile
     CloseHandle
     FreeLibrary
 
