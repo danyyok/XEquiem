@@ -1,21 +1,58 @@
-MIT License
-
 Copyright (c) 2026 Danyy Okskiy
+All Rights Reserved, except as expressly permitted below.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+This license covers all original source code, compiled binaries (including
+DLL releases), documentation, and configuration files in this repository
+and its official releases ("the Software"), excluding third-party libraries
+and dependencies.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. Permitted Uses
+   You may:
+   - View, download, and use the Software free of charge for personal,
+     non-commercial purposes.
+   - Make local modifications strictly for your own personal use, testing,
+     or debugging (without redistributing them).
+   - View and fork this repository on GitHub in accordance with GitHub's
+     Terms of Service, including for personal reference or to submit Pull
+     Requests back to this repository.
+   - Share direct links to the official GitHub Releases and NexusMods pages.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+2. Prohibited Uses
+   Without prior written permission from the copyright holder, you may NOT:
+   - Redistribute, re-upload, mirror, or repost the Software (source code
+     or compiled binaries) on other websites, forums, mod packs, or channels
+     (linking directly to the official pages is permitted).
+   - Publish or distribute modified binaries, derivative releases, or
+     redistributed copies/forks (including compiled releases hosted on forks)
+     outside of standard GitHub source forks used for personal reference or
+     Pull Requests submitted to this repository.
+   - Copy substantial portions of the original code into other projects.
+   - Use, bundle, or distribute the Software for any commercial purpose,
+     including behind paywalls, subscriptions, paid packs, or ad-monetized
+     download portals.
+
+   Official releases are distributed solely through the copyright holder's
+   official GitHub Releases and NexusMods pages.
+
+3. Contributions
+   By submitting a Pull Request, patch, or other contribution, you confirm
+   that you have the legal right to submit it (and that it does not include
+   unauthorized third-party or incompatibly licensed code), and you grant the
+   copyright holder a perpetual, irrevocable, worldwide, non-exclusive,
+   royalty-free right to use, modify, distribute, and relicense it as part
+   of the Software.
+
+4. Third-Party Components
+   Third-party crates, libraries, and tools remain under their respective
+   licenses. See THIRD_PARTY_NOTICES included with this repository and its
+   official release packages for details.
+
+5. Unofficial Project & Disclaimer of Warranty
+   This is an unofficial community project and is not affiliated with or
+   endorsed by the game's publishers or trademark holders.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+   OR IMPLIED, INCLUDING BUT NOT LIMITED TO MERCHANTABILITY, FITNESS FOR A
+   PARTICULAR PURPOSE, AND NON-INFRINGEMENT. IN NO EVENT SHALL THE COPYRIGHT
+   HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES, DATA LOSS, OR OTHER LIABILITY
+   ARISING FROM THE USE OF THE SOFTWARE.

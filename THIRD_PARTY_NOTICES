@@ -1,0 +1,22 @@
+THIRD-PARTY NOTICES
+===================
+
+This repository (XEquiem) is a freestanding `#![no_std]` Rust project built
+directly with `rustc` and `rust-lld.exe` (via `build.ps1`) without Cargo
+manifests (`Cargo.toml` / `Cargo.lock`).
+
+1. Rust Crate Dependencies
+--------------------------
+None. This project does not depend on any external third-party Rust crates.
+
+2. Non-Rust / Runtime Dependencies (Not Bundled)
+------------------------------------------------
+- Microsoft DirectX Shader Compiler (`dxcompiler.dll`, `dxil.dll`)
+  - Loaded dynamically at runtime when present beside the proxy.
+  - Not included in this repository; must be obtained separately from an
+    official Microsoft DirectX Shader Compiler distribution.
+  - Subject to Microsoft's respective license terms.
+
+- Windows System Libraries (`d3d12.dll`, `kernel32.dll`)
+  - Referenced/forwarded at runtime via `d3d12_release.def` and
+    `kernel32_imports.def` on the host Windows OS.

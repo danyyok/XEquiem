@@ -121,9 +121,15 @@ static CACHED_LENGTHS: [AtomicUsize; 11] = [
     AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0),
     AtomicUsize::new(0), AtomicUsize::new(0),
 ];
+static CACHED_STATES: [AtomicUsize; 11] = [
+    AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0),
+    AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0),
+    AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0),
+    AtomicUsize::new(0), AtomicUsize::new(0),
+]; // 0 empty, 1 building, 2 ready, 3 failed
 static WAVE_CACHE_POINTER: AtomicUsize = AtomicUsize::new(0);
 static WAVE_CACHE_LENGTH: AtomicUsize = AtomicUsize::new(0);
-static WAVE_CACHE_STATE: AtomicUsize = AtomicUsize::new(0);
+static WAVE_CACHE_STATE: AtomicUsize = AtomicUsize::new(0); // 0 empty, 1 building, 2 ready, 3 failed
 static WAVE_FAIL_STAGE: AtomicUsize = AtomicUsize::new(0);
 static LAST_FAIL_STAGE: AtomicUsize = AtomicUsize::new(0);
 static PIXEL_CACHE_STATE: AtomicUsize = AtomicUsize::new(0);
@@ -1762,43 +1768,77 @@ pub unsafe fn transform_target(
     bytecode_length: usize,
 ) -> Option<PatchedShader> {
     if is_wave_size_target(hash) {
-        let cached = WAVE_CACHE_POINTER.load(Ordering::Acquire);
-        if cached != 0 {
-            return Some(PatchedShader {
-                allocation: cached as *mut c_void,
-                length: WAVE_CACHE_LENGTH.load(Ordering::Acquire),
-                owned: false,
-            });
-        }
-        let mut generated = transform_wave_shader(bytecode as *const u8, bytecode_length)?;
-        WAVE_CACHE_LENGTH.store(generated.length, Ordering::Release);
-        return match WAVE_CACHE_POINTER.compare_exchange(
-            0,
-            generated.allocation as usize,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => {
-                generated.owned = false;
-                Some(generated)
+        loop {
+            match WAVE_CACHE_STATE.load(Ordering::Acquire) {
+                2 => {
+                    let pointer = WAVE_CACHE_POINTER.load(Ordering::Acquire);
+                    let length = WAVE_CACHE_LENGTH.load(Ordering::Acquire);
+                    if pointer == 0 || length == 0 { return None; }
+                    return Some(PatchedShader {
+                        allocation: pointer as *mut c_void,
+                        length,
+                        owned: false,
+                    });
+                }
+                3 => return None,
+                1 => spin_loop(),
+                _ => {
+                    if WAVE_CACHE_STATE.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                        let Some(mut generated) = transform_wave_shader(bytecode as *const u8, bytecode_length) else {
+                            WAVE_CACHE_STATE.store(3, Ordering::Release);
+                            return None;
+                        };
+                        let pointer = generated.allocation as usize;
+                        let length = generated.length;
+                        if pointer == 0 || length == 0 {
+                            WAVE_CACHE_STATE.store(3, Ordering::Release);
+                            return None;
+                        }
+                        WAVE_CACHE_LENGTH.store(length, Ordering::Release);
+                        WAVE_CACHE_POINTER.store(pointer, Ordering::Release);
+                        generated.owned = false;
+                        WAVE_CACHE_STATE.store(2, Ordering::Release);
+                        return Some(generated);
+                    }
+                }
             }
-            Err(existing) => Some(PatchedShader {
-                allocation: existing as *mut c_void,
-                length: WAVE_CACHE_LENGTH.load(Ordering::Acquire),
-                owned: false,
-            }),
-        };
+        }
     }
     let cache_index = target_index(hash)?;
-    let cached = CACHED_POINTERS[cache_index].load(Ordering::Acquire);
-    if cached != 0 {
-        return Some(PatchedShader { allocation: cached as *mut c_void, length: CACHED_LENGTHS[cache_index].load(Ordering::Acquire), owned: false });
-    }
-    let mut generated = transform_shader(bytecode as *const u8, bytecode_length)?;
-    CACHED_LENGTHS[cache_index].store(generated.length, Ordering::Release);
-    match CACHED_POINTERS[cache_index].compare_exchange(0, generated.allocation as usize, Ordering::AcqRel, Ordering::Acquire) {
-        Ok(_) => { generated.owned = false; Some(generated) }
-        Err(existing) => Some(PatchedShader { allocation: existing as *mut c_void, length: CACHED_LENGTHS[cache_index].load(Ordering::Acquire), owned: false }),
+    loop {
+        match CACHED_STATES[cache_index].load(Ordering::Acquire) {
+            2 => {
+                let pointer = CACHED_POINTERS[cache_index].load(Ordering::Acquire);
+                let length = CACHED_LENGTHS[cache_index].load(Ordering::Acquire);
+                if pointer == 0 || length == 0 { return None; }
+                return Some(PatchedShader {
+                    allocation: pointer as *mut c_void,
+                    length,
+                    owned: false,
+                });
+            }
+            3 => return None,
+            1 => spin_loop(),
+            _ => {
+                if CACHED_STATES[cache_index].compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                    let Some(mut generated) = transform_shader(bytecode as *const u8, bytecode_length) else {
+                        CACHED_STATES[cache_index].store(3, Ordering::Release);
+                        return None;
+                    };
+                    let pointer = generated.allocation as usize;
+                    let length = generated.length;
+                    if pointer == 0 || length == 0 {
+                        CACHED_STATES[cache_index].store(3, Ordering::Release);
+                        return None;
+                    }
+                    CACHED_LENGTHS[cache_index].store(length, Ordering::Release);
+                    CACHED_POINTERS[cache_index].store(pointer, Ordering::Release);
+                    generated.owned = false;
+                    CACHED_STATES[cache_index].store(2, Ordering::Release);
+                    return Some(generated);
+                }
+            }
+        }
     }
 }
 

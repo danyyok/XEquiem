@@ -5,8 +5,9 @@
 *.exp
 *.pdb
 *.log
-*.dxbc
-*.dxil
 *.ll
 *.dmp
+*.dxbc
+*.dxil
+!tools/shader_dump_proxy/candidates/*.dxil
 /release-assets/

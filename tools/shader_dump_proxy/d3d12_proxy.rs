@@ -1038,7 +1038,6 @@ unsafe fn pixel_patch_for_shader(shader: ShaderBytecode, route: &[u8]) -> Option
     if shader.pShaderBytecode.is_null()
         || shader.BytecodeLength < 4
         || shader.BytecodeLength > 67_108_864
-        || !is_readable_range(shader.pShaderBytecode, shader.BytecodeLength)
         || ptr::read_unaligned(shader.pShaderBytecode as *const u32)
             != u32::from_le_bytes(*b"DXBC")
     {
@@ -1121,7 +1120,7 @@ unsafe fn clone_pipeline_stream_with_pixel_patch(
     if size < 24
         || size % 8 != 0
         || size > 1_048_576
-        || !is_readable_range(stream.pPipelineStateSubobjectStream, size)
+        || stream.pPipelineStateSubobjectStream.is_null()
     {
         return None;
     }
@@ -1808,9 +1807,13 @@ unsafe extern "system" fn hooked_CheckFeatureSupport(
     }
     let call: RealCheckFeatureSupport = core::mem::transmute(original);
     let hr = call(this, feature, feature_data, feature_data_size);
-    if hr >= 0 && feature == D3D12_FEATURE_D3D12_OPTIONS11 && !feature_data.is_null() {
+    if hr >= 0
+        && feature == D3D12_FEATURE_D3D12_OPTIONS11
+        && !feature_data.is_null()
+        && (feature_data_size as usize) >= core::mem::size_of::<i32>()
+    {
         // OPTIONS11 consists of a single BOOL: AtomicInt64OnDescriptorHeapResourceSupported.
-        *(feature_data as *mut i32) = 1;
+        ptr::write_unaligned(feature_data as *mut i32, 1);
     }
     hr
 }
