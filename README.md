@@ -1,6 +1,7 @@
 # XEquiem - REquiem Iris Xe D3D12 compatibility proxy (Xe-LP)
 <img width="2600" height="744" alt="XEquiem" src="https://github.com/user-attachments/assets/c94dc709-1577-496b-b98b-0e45985eb9fc" />
 A Windows x64 d3d12.dll proxy for Resident Evil Requiem on Intel Iris Xe
+
 ## What it does
 
 The proxy forwards the normal D3D12 exports to Windows and intercepts selected graphics-pipeline creation calls. For a small allowlist of observed shader hashes, it rewrites selected DXIL operations at runtime, compiles a replacement visibility pixel shader, validates the generated containers, and repairs their DXBC checksums. Unrecognized shaders pass through unchanged.
