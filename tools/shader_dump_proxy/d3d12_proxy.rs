@@ -63,16 +63,8 @@ mod release_config;
 #[path = "runtime/release_nop.rs"]
 mod release_nop;
 
-// Apply the runtime transformations to selected shader hashes and compile the
-// authored ROV pixel replacement from HLSL in memory. Other shaders pass through.
-mod pixel_shader_patch {
-    pub fn find(hash: &[u8; 32]) -> Option<&'static [u8]> {
-        if !super::runtime_transform::is_rov_pixel_target(hash) {
-            return None;
-        }
-        super::runtime_transform::rov_pixel_replacement()
-    }
-}
+// Apply the runtime transformations on the fly by shader structure/metadata.
+// Other shaders pass through unchanged.
 
 const NOP_COMPUTE_DXIL: &[u8] = include_bytes!("candidates/nop_compute.dxil");
 const NOP_PIXEL_DXIL: &[u8] = include_bytes!("candidates/nop_pixel.dxil");
@@ -87,14 +79,8 @@ fn sha256(input: &[u8]) -> [u8; 32] {
     nop_matcher::sha256(input)
 }
 
-fn is_dynamic_compute_target(hash: &[u8; 32]) -> bool {
-    runtime_transform::is_target(hash)
-        || runtime_transform::is_wave_size_target(hash)
-}
-
-fn dynamic_compute_route(hash: &[u8; 32], caller: u8) -> &'static [u8] {
-    let is_wave = runtime_transform::is_wave_size_target(hash);
-    match (caller, is_wave) {
+fn dynamic_compute_route_kind(kind: u8, caller: u8) -> &'static [u8] {
+    match (caller, kind == 2) {
         (0, false) => b"CPS-dynamic-umax32",
         (0, true) => b"CPS-dynamic-wave16",
         (1, false) => b"LoadCPS-dynamic-umax32",
@@ -103,7 +89,7 @@ fn dynamic_compute_route(hash: &[u8; 32], caller: u8) -> &'static [u8] {
         (2, true) => b"StreamCPS-dynamic-wave16",
         (3, false) => b"LoadStreamCPS-dynamic-umax32",
         (3, true) => b"LoadStreamCPS-dynamic-wave16",
-        _ => b"unknown-dynamic-compute-route",
+        _ => b"CPS-dynamic",
     }
 }
 
@@ -155,18 +141,6 @@ struct PipelineStateStreamDesc {
 struct CachedPipelineState {
     pCachedBlob: *const c_void,
     CachedBlobSizeInBytes: usize,
-}
-
-#[repr(C)]
-struct MemoryBasicInformation {
-    BaseAddress: *mut c_void,
-    AllocationBase: *mut c_void,
-    AllocationProtect: u32,
-    PartitionId: u16,
-    RegionSize: usize,
-    State: u32,
-    Protect: u32,
-    Type: u32,
 }
 
 type RealD3D12CreateDevice = unsafe extern "system" fn(
@@ -307,7 +281,6 @@ static ORIGINAL_LOAD_GRAPHICS_PIPELINE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_LOAD_COMPUTE_PIPELINE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_CREATE_PIPELINE_STATE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_LOAD_PIPELINE: AtomicUsize = AtomicUsize::new(0);
-static VIRTUAL_QUERY_PROC: AtomicUsize = AtomicUsize::new(0);
 static V64_CONFIG_STATE: AtomicUsize = AtomicUsize::new(0);
 static V64_NOP_CS_STATE: AtomicUsize = AtomicUsize::new(0);
 static V64_NOP_PS_STATE: AtomicUsize = AtomicUsize::new(0);
@@ -327,11 +300,10 @@ static PIPELINE_LIBRARY_STREAM_CALL_REPORTED: AtomicBool = AtomicBool::new(false
 static PIXEL_GPS_PATCH_LOGGED: AtomicBool = AtomicBool::new(false);
 static PIXEL_LOAD_GPS_PATCH_LOGGED: AtomicBool = AtomicBool::new(false);
 static PIXEL_STREAM_PATCH_LOGGED: AtomicBool = AtomicBool::new(false);
+static PIXEL_LOAD_STREAM_PATCH_LOGGED: AtomicBool = AtomicBool::new(false);
 static DRAW_MATERIAL_ID_LOAD_PIPELINE_LOGGED: AtomicBool = AtomicBool::new(false);
 static DRAW_MATERIAL_ID_CREATE_PIPELINE_LOGGED: AtomicBool = AtomicBool::new(false);
 static DRAW_MATERIAL_ID_RUNTIME_RESULT_LOGGED: AtomicBool = AtomicBool::new(false);
-static WAVE_DIAG_LOGGED: AtomicBool = AtomicBool::new(false);
-static mut PATCH_LOGGED: [[u8; 2]; 12] = [[0; 2]; 12];
 // Keep separate budgets so a flood of unique compute shaders cannot suppress
 // the pixel shader bytecode needed to diagnose the missing surfaces.
 static mut SEEN_HASHES: [[[u8; 32]; 2048]; 2] = [[[0; 32]; 2048]; 2];
@@ -981,57 +953,41 @@ unsafe fn log_draw_material_id_result(mode: usize, bytes: &[u8], valid: bool) {
     line[at..at + 2].copy_from_slice(b"\r\n"); at += 2;
     append_log(&line[..at]);
 }
-unsafe fn should_log_patch(hash: &[u8; 32], _route: usize) -> bool {
-    runtime_transform::is_wave_size_target(hash)
-        && WAVE_DIAG_LOGGED.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok()
+static DYN_LOG_LOCK: AtomicBool = AtomicBool::new(false);
+static mut DYN_LOG_SEEN: [([u8; 32], u8); 64] = [([0u8; 32], 0); 64];
+static DYN_LOG_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+unsafe fn should_log_dynamic_patch(hash: &[u8; 32], route: u8) -> bool {
+    if !RELEASE_LOG_ENABLED.load(Ordering::Acquire) {
+        return false;
+    }
+    while DYN_LOG_LOCK.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        core::hint::spin_loop();
+    }
+    let count = DYN_LOG_COUNT.load(Ordering::Relaxed);
+    let mut seen = false;
+    for i in 0..count {
+        let entry = ptr::read(ptr::addr_of!(DYN_LOG_SEEN[i]));
+        if entry.1 == route && entry.0 == *hash {
+            seen = true;
+            break;
+        }
+    }
+    let emit = !seen && count < 64;
+    if emit {
+        ptr::write(ptr::addr_of_mut!(DYN_LOG_SEEN[count]), (*hash, route));
+        DYN_LOG_COUNT.store(count + 1, Ordering::Relaxed);
+    }
+    DYN_LOG_LOCK.store(false, Ordering::Release);
+    emit
+}
+
+unsafe fn should_log_patch(hash: &[u8; 32], route: usize) -> bool {
+    should_log_dynamic_patch(hash, (route & 0xff) as u8)
 }
 
 unsafe fn log_stream_targets(desc: *const PipelineStateStreamDesc, phase: &[u8], hr: Option<HResult>) {
     let _ = (desc, phase, hr);
-}
-
-unsafe fn is_readable_range(address: *const c_void, length: usize) -> bool {
-    if address.is_null() || length == 0 {
-        return false;
-    }
-    let mut info: MemoryBasicInformation = core::mem::zeroed();
-    let mut query_address = VIRTUAL_QUERY_PROC.load(Ordering::Acquire);
-    if query_address == 0 {
-        let module = LoadLibraryA(b"kernel32.dll\0".as_ptr());
-        if module.is_null() {
-            return false;
-        }
-        let proc = GetProcAddress(module, b"VirtualQuery\0".as_ptr());
-        if proc.is_null() {
-            return false;
-        }
-        let _ = VIRTUAL_QUERY_PROC.compare_exchange(
-            0,
-            proc as usize,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
-        query_address = VIRTUAL_QUERY_PROC.load(Ordering::Acquire);
-    }
-    let query: unsafe extern "system" fn(*const c_void, *mut MemoryBasicInformation, usize) -> usize =
-        core::mem::transmute(query_address);
-    if query(address, &mut info, core::mem::size_of::<MemoryBasicInformation>()) == 0 {
-        return false;
-    }
-    let start = address as usize;
-    let end = match start.checked_add(length) {
-        Some(value) => value,
-        None => return false,
-    };
-    let region_start = info.BaseAddress as usize;
-    let region_end = match region_start.checked_add(info.RegionSize) {
-        Some(value) => value,
-        None => return false,
-    };
-    info.State == 0x1000
-        && (info.Protect & 0x101) == 0
-        && start >= region_start
-        && end <= region_end
 }
 
 unsafe fn pixel_patch_for_shader(shader: ShaderBytecode, route: &[u8]) -> Option<([u8; 32], &'static [u8])> {
@@ -1046,10 +1002,11 @@ unsafe fn pixel_patch_for_shader(shader: ShaderBytecode, route: &[u8]) -> Option
     // Gate the DrawMaterialID comparison before hashing/transform dispatch.
     // External NOP and V25 ROV matching still use the one normal SHA-256 below.
     let draw_mat_mode = v66_draw_mat_mode();
-    let hash = nop_matcher::sha256(core::slice::from_raw_parts(
+    let raw = core::slice::from_raw_parts(
         shader.pShaderBytecode as *const u8,
         shader.BytecodeLength,
-    ));
+    );
+    let hash = nop_matcher::sha256(raw);
     if let Some(slot) = release_nop_ps_slot(&hash) {
         log_release_nop_hit(b"ps", &hash, route, slot);
         return Some((hash, NOP_PIXEL_DXIL));
@@ -1074,7 +1031,10 @@ unsafe fn pixel_patch_for_shader(shader: ShaderBytecode, route: &[u8]) -> Option
             }
         }
     }
-    pixel_shader_patch::find(&hash).map(|replacement| (hash, replacement))
+    if runtime_transform::is_rov_pixel_target(&hash) || runtime_transform::is_dynamic_rov_pixel_candidate(raw) {
+        return runtime_transform::dynamic_rov_pixel_replacement(&hash, raw).map(|replacement| (hash, replacement));
+    }
+    None
 }
 #[repr(C, align(8))]
 struct GraphicsPipelineDescCopy([u64; 82]);
@@ -1201,14 +1161,14 @@ unsafe fn clone_pipeline_stream_with_pixel_patch(
 
 enum ComputeStreamReplacement {
     ExternalNop,
-    V25Dynamic(runtime_transform::PatchedShader),
+    V25Dynamic(runtime_transform::PatchedShader, u8),
 }
 
 impl ComputeStreamReplacement {
     fn bytecode(&self) -> ShaderBytecode {
         match self {
             Self::ExternalNop => compute_nop_bytecode(),
-            Self::V25Dynamic(shader) => ShaderBytecode {
+            Self::V25Dynamic(shader, _) => ShaderBytecode {
                 pShaderBytecode: shader.bytecode(),
                 BytecodeLength: shader.length(),
             },
@@ -1223,7 +1183,7 @@ unsafe fn clone_pipeline_stream_with_compute_patch(
     if desc.is_null() { return None; }
     let stream = ptr::read_unaligned(desc);
     let size = stream.SizeInBytes;
-    if size < 24 || size % 8 != 0 || size > 1_048_576 { return None; }
+    if size < 24 || size % 8 != 0 || size > 1_048_576 || stream.pPipelineStateSubobjectStream.is_null() { return None; }
 
     let source = stream.pPipelineStateSubobjectStream as *const u8;
     let mut target: Option<(usize, [u8; 32], ComputeStreamReplacement)> = None;
@@ -1244,13 +1204,18 @@ unsafe fn clone_pipeline_stream_with_compute_patch(
                 && shader.BytecodeLength <= 67_108_864
                 && ptr::read_unaligned(shader.pShaderBytecode as *const u32) == u32::from_le_bytes(*b"DXBC")
             {
-                let hash = nop_matcher::sha256(core::slice::from_raw_parts(shader.pShaderBytecode as *const u8, shader.BytecodeLength));
+                let raw = core::slice::from_raw_parts(shader.pShaderBytecode as *const u8, shader.BytecodeLength);
+                let hash = nop_matcher::sha256(raw);
                 if let Some(slot) = release_nop_cs_slot(&hash) {
                     log_release_nop_hit(b"cs", &hash, route, slot);
                     target = Some((offset + payload_offset, hash, ComputeStreamReplacement::ExternalNop));
-                } else if is_dynamic_compute_target(&hash) {
-                    let replacement = runtime_transform::transform_target(&hash, shader.pShaderBytecode, shader.BytecodeLength)?;
-                    target = Some((offset + payload_offset, hash, ComputeStreamReplacement::V25Dynamic(replacement)));
+                } else {
+                    let cs_kind = runtime_transform::compute_candidate_kind(raw);
+                    if cs_kind != 0 {
+                        if let Some(replacement) = runtime_transform::transform_dynamic_compute(&hash, cs_kind, shader.pShaderBytecode, shader.BytecodeLength) {
+                            target = Some((offset + payload_offset, hash, ComputeStreamReplacement::V25Dynamic(replacement, cs_kind)));
+                        }
+                    }
                 }
             }
         }
@@ -1332,10 +1297,11 @@ unsafe extern "system" fn hooked_CreateComputePipelineState(
             && ptr::read_unaligned(shader.pShaderBytecode as *const u32)
                 == u32::from_le_bytes(*b"DXBC")
         {
-            let hash = nop_matcher::sha256(core::slice::from_raw_parts(
+            let raw = core::slice::from_raw_parts(
                 shader.pShaderBytecode as *const u8,
                 shader.BytecodeLength,
-            ));
+            );
+            let hash = nop_matcher::sha256(raw);
             if let Some(slot) = release_nop_cs_slot(&hash) {
                 log_release_nop_hit(b"cs", &hash, b"CPS", slot);
                 let mut patched_desc = ptr::read(desc);
@@ -1348,17 +1314,19 @@ unsafe extern "system" fn hooked_CreateComputePipelineState(
                 }
                 return hr;
             }
-            if is_dynamic_compute_target(&hash) {
+            let cs_kind = runtime_transform::compute_candidate_kind(raw);
+            if cs_kind != 0 {
                 let first = should_log_patch(&hash, 0);
-                let route = dynamic_compute_route(&hash, 0);
-                if first {
-                    log_shader_diag(route, b"before", &hash, None);
-                }
-                if let Some(replacement) = runtime_transform::transform_target(
+                let route = dynamic_compute_route_kind(cs_kind, 0);
+                if let Some(replacement) = runtime_transform::transform_dynamic_compute(
                     &hash,
+                    cs_kind,
                     shader.pShaderBytecode,
                     shader.BytecodeLength,
                 ) {
+                    if first {
+                        log_shader_diag(route, b"before", &hash, None);
+                    }
                     let mut patched_desc = ptr::read(desc);
                     patched_desc.CS = ShaderBytecode {
                         pShaderBytecode: replacement.bytecode(),
@@ -1374,9 +1342,6 @@ unsafe extern "system" fn hooked_CreateComputePipelineState(
                         record_shader(b'C', patched_desc.CS, hr, patched_desc.pRootSignature as usize);
                     }
                     return hr;
-                }
-                if first {
-                    log_shader_diag(route, b"transform-failed", &hash, None);
                 }
             }
         }
@@ -1400,9 +1365,17 @@ unsafe extern "system" fn hooked_CreateGraphicsPipelineState(
     }
     let call: RealCreateGraphicsPipelineState = core::mem::transmute(original);
     if let Some((patched, hash, shader)) = clone_graphics_desc_with_pixel_patch(desc, b"GPS") {
-        let first = !PIXEL_GPS_PATCH_LOGGED.swap(true, Ordering::AcqRel);
+        let is_nop = shader.pShaderBytecode == NOP_PIXEL_DXIL.as_ptr() as *const c_void;
+        let draw_mode = v66_draw_mat_mode();
+        let draw_patch = !is_nop && draw_mode != 0 && hash == DRAW_MATERIAL_ID_SHA256;
+        let first = !is_nop && !PIXEL_GPS_PATCH_LOGGED.swap(true, Ordering::AcqRel);
+        let route: &[u8] = if draw_patch {
+            if draw_mode == 2 { b"GPS-patch-mode2" } else { b"GPS-patch-mode4" }
+        } else {
+            b"GPS-patch-rov32"
+        };
         if first {
-            log_shader_diag(b"GPS-patch-rov32", b"before", &hash, None);
+            log_shader_diag(route, b"before", &hash, None);
         }
         let root = if desc.is_null() {
             0
@@ -1416,7 +1389,7 @@ unsafe extern "system" fn hooked_CreateGraphicsPipelineState(
             output,
         );
         if first {
-            log_shader_diag(b"GPS-patch-rov32", b"after", &hash, Some(hr));
+            log_shader_diag(route, b"after", &hash, Some(hr));
         }
         if hr < 0 {
             record_shader(b'P', shader, hr, root);
@@ -1470,10 +1443,18 @@ unsafe extern "system" fn hooked_LoadGraphicsPipeline(
         return 0x80004005u32 as i32;
     }
     let call: RealLoadGraphicsPipeline = core::mem::transmute(original);
-    if let Some((patched, hash, shader)) = clone_graphics_desc_with_pixel_patch(desc, b"GPS") {
-        let first = !PIXEL_LOAD_GPS_PATCH_LOGGED.swap(true, Ordering::AcqRel);
+    if let Some((patched, hash, shader)) = clone_graphics_desc_with_pixel_patch(desc, b"LoadGPS") {
+        let is_nop = shader.pShaderBytecode == NOP_PIXEL_DXIL.as_ptr() as *const c_void;
+        let draw_mode = v66_draw_mat_mode();
+        let draw_patch = !is_nop && draw_mode != 0 && hash == DRAW_MATERIAL_ID_SHA256;
+        let first = !is_nop && !PIXEL_LOAD_GPS_PATCH_LOGGED.swap(true, Ordering::AcqRel);
+        let route: &[u8] = if draw_patch {
+            if draw_mode == 2 { b"LoadGPS-patch-mode2" } else { b"LoadGPS-patch-mode4" }
+        } else {
+            b"LoadGPS-patch-rov32"
+        };
         if first {
-            log_shader_diag(b"LoadGPS-patch-rov32", b"before", &hash, None);
+            log_shader_diag(route, b"before", &hash, None);
         }
         let root = if desc.is_null() {
             0
@@ -1488,18 +1469,18 @@ unsafe extern "system" fn hooked_LoadGraphicsPipeline(
             output,
         );
         if first {
-            log_shader_diag(b"LoadGPS-patch-rov32", b"after", &hash, Some(hr));
+            log_shader_diag(route, b"after", &hash, Some(hr));
         }
         if hr < 0 {
             let patched_desc = patched.0.as_ptr() as *const GraphicsPipelineStateDescHead;
             if let Some(fallback_hr) = create_graphics_fallback_from_library(this, patched_desc, iid, output) {
                 if first {
-                    log_shader_diag(b"LoadGPS-patch-rov32", b"direct-fallback", &hash, Some(fallback_hr));
+                    log_shader_diag(route, b"direct-fallback", &hash, Some(fallback_hr));
                 }
                 if fallback_hr < 0 { record_shader(b'P', shader, fallback_hr, root); }
                 return fallback_hr;
             }
-            if first { log_shader_diag(b"LoadGPS-patch-rov32", b"fallback-unavailable", &hash, Some(hr)); }
+            if first { log_shader_diag(route, b"fallback-unavailable", &hash, Some(hr)); }
         }
         if hr < 0 {
             record_shader(b'P', shader, hr, root);
@@ -1533,10 +1514,11 @@ unsafe extern "system" fn hooked_LoadComputePipeline(
             && ptr::read_unaligned(shader.pShaderBytecode as *const u32)
                 == u32::from_le_bytes(*b"DXBC")
         {
-            let hash = nop_matcher::sha256(core::slice::from_raw_parts(
+            let raw = core::slice::from_raw_parts(
                 shader.pShaderBytecode as *const u8,
                 shader.BytecodeLength,
-            ));
+            );
+            let hash = nop_matcher::sha256(raw);
             if let Some(slot) = release_nop_cs_slot(&hash) {
                 log_release_nop_hit(b"cs", &hash, b"LoadCPS", slot);
                 let mut patched_desc = ptr::read(desc);
@@ -1554,17 +1536,19 @@ unsafe extern "system" fn hooked_LoadComputePipeline(
                 }
                 return final_hr;
             }
-            if is_dynamic_compute_target(&hash) {
+            let cs_kind = runtime_transform::compute_candidate_kind(raw);
+            if cs_kind != 0 {
                 let first = should_log_patch(&hash, 1);
-                let route = dynamic_compute_route(&hash, 1);
-                if first {
-                    log_shader_diag(route, b"before", &hash, None);
-                }
-                if let Some(replacement) = runtime_transform::transform_target(
+                let route = dynamic_compute_route_kind(cs_kind, 1);
+                if let Some(replacement) = runtime_transform::transform_dynamic_compute(
                     &hash,
+                    cs_kind,
                     shader.pShaderBytecode,
                     shader.BytecodeLength,
                 ) {
+                    if first {
+                        log_shader_diag(route, b"before", &hash, None);
+                    }
                     let mut patched_desc = ptr::read(desc);
                     patched_desc.CS = ShaderBytecode {
                         pShaderBytecode: replacement.bytecode(),
@@ -1588,9 +1572,6 @@ unsafe extern "system" fn hooked_LoadComputePipeline(
                         record_shader(b'C', patched_desc.CS, hr, patched_desc.pRootSignature as usize);
                     }
                     return hr;
-                }
-                if first {
-                    log_shader_diag(route, b"transform-failed", &hash, None);
                 }
             }
         }
@@ -1626,7 +1607,11 @@ unsafe extern "system" fn hooked_CreatePipelineState(
             let _ = VirtualFree(allocation, 0, 0x8000);
             return hr;
         }
-        let route = dynamic_compute_route(&hash, 2);
+        let cs_kind = match &replacement {
+            ComputeStreamReplacement::V25Dynamic(_, k) => *k,
+            ComputeStreamReplacement::ExternalNop => 0,
+        };
+        let route = dynamic_compute_route_kind(cs_kind, 2);
         let first = should_log_patch(&hash, 2);
         if first { log_shader_diag(route, b"before", &hash, None); }
         let hr = call(this, &patched_stream, iid, output);
@@ -1642,14 +1627,23 @@ unsafe extern "system" fn hooked_CreatePipelineState(
     if let Some((patched_stream, allocation, hash, shader)) =
         clone_pipeline_stream_with_pixel_patch(desc, b"StreamPSO")
     {
+        let is_nop = shader.pShaderBytecode == NOP_PIXEL_DXIL.as_ptr() as *const c_void;
         let draw_mode = v66_draw_mat_mode();
-        let draw_patch = draw_mode != 0 && hash == DRAW_MATERIAL_ID_SHA256;
-        let first = if draw_patch {
+        let draw_patch = !is_nop && draw_mode != 0 && hash == DRAW_MATERIAL_ID_SHA256;
+        let first = if is_nop {
+            false
+        } else if draw_patch {
             !DRAW_MATERIAL_ID_CREATE_PIPELINE_LOGGED.swap(true, Ordering::AcqRel)
         } else {
             !PIXEL_STREAM_PATCH_LOGGED.swap(true, Ordering::AcqRel)
         };
-        let route: &[u8] = if draw_patch { if draw_mode == 2 { b"StreamGPS-patch-mode2" } else { b"StreamGPS-patch-mode4" } } else { b"StreamGPS-patch-rov32" };
+        let route: &[u8] = if is_nop {
+            b"StreamGPS-nop"
+        } else if draw_patch {
+            if draw_mode == 2 { b"StreamGPS-patch-mode2" } else { b"StreamGPS-patch-mode4" }
+        } else {
+            b"StreamGPS-patch-rov32"
+        };
         if first { log_shader_diag(route, b"before", &hash, None); }
         let hr = call(this, &patched_stream, iid, output);
         if first { log_shader_diag(route, b"after", &hash, Some(hr)); }
@@ -1700,7 +1694,11 @@ unsafe extern "system" fn hooked_LoadPipeline(
             let _ = VirtualFree(allocation, 0, 0x8000);
             return hr;
         }
-        let route = dynamic_compute_route(&hash, 3);
+        let cs_kind = match &replacement {
+            ComputeStreamReplacement::V25Dynamic(_, k) => *k,
+            ComputeStreamReplacement::ExternalNop => 0,
+        };
+        let route = dynamic_compute_route_kind(cs_kind, 3);
         let first = should_log_patch(&hash, 3);
         if first { log_shader_diag(route, b"before", &hash, None); }
         let mut hr = call(this, name, &patched_stream, iid, output);
@@ -1723,14 +1721,19 @@ unsafe extern "system" fn hooked_LoadPipeline(
     if let Some((patched_stream, allocation, hash, shader)) =
         clone_pipeline_stream_with_pixel_patch(desc, b"LoadStream")
     {
+        let is_nop = shader.pShaderBytecode == NOP_PIXEL_DXIL.as_ptr() as *const c_void;
         let draw_mode = v66_draw_mat_mode();
-        let draw_patch = draw_mode != 0 && hash == DRAW_MATERIAL_ID_SHA256;
-        let first = if draw_patch {
+        let draw_patch = !is_nop && draw_mode != 0 && hash == DRAW_MATERIAL_ID_SHA256;
+        let first = if is_nop {
+            false
+        } else if draw_patch {
             !DRAW_MATERIAL_ID_LOAD_PIPELINE_LOGGED.swap(true, Ordering::AcqRel)
         } else {
-            !PIXEL_STREAM_PATCH_LOGGED.swap(true, Ordering::AcqRel)
+            !PIXEL_LOAD_STREAM_PATCH_LOGGED.swap(true, Ordering::AcqRel)
         };
-        let route: &[u8] = if draw_patch {
+        let route: &[u8] = if is_nop {
+            b"LoadStreamGPS-nop"
+        } else if draw_patch {
             if draw_mode == 2 { b"LoadStreamGPS-patch-mode2" } else { b"LoadStreamGPS-patch-mode4" }
         } else {
             b"LoadStreamGPS-patch-rov32"

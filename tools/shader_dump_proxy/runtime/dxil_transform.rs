@@ -77,12 +77,6 @@ const ROV_PIXEL_SHADER_HASH: [u8; 32] = [
     0x05, 0x67, 0x28, 0x61, 0xc0, 0xbd, 0x81, 0xce,
     0xec, 0x31, 0xbd, 0xc0, 0x05, 0x47, 0x9e, 0xcd,
 ];
-const WAVE_SIZE_SHADER_HASH: [u8; 32] = [
-    0xa1, 0xcf, 0x3f, 0x5c, 0x82, 0x1c, 0x71, 0xfd,
-    0xdd, 0xeb, 0x8a, 0xb0, 0xc7, 0x1d, 0xb5, 0x30,
-    0xe2, 0x33, 0x16, 0x59, 0x15, 0x22, 0x93, 0xbb,
-    0xa6, 0xb9, 0x74, 0x46, 0x47, 0xd4, 0xfe, 0x16,
-];
 const ROV_PIXEL_OUTPUT_HASH: [u8; 32] = [
     0x23, 0x8e, 0x30, 0xc6, 0xcc, 0x73, 0x28, 0xc7,
     0x00, 0x82, 0x6c, 0xa1, 0x4b, 0xba, 0xb8, 0x2a,
@@ -96,40 +90,6 @@ const ROV_ARG_E: [u16; 3] = [b'-' as u16, b'E' as u16, 0];
 const ROV_ARG_ENTRY: [u16; 7] = [b'm' as u16, b'a' as u16, b'i' as u16, b'n' as u16, b'P' as u16, b'S' as u16, 0];
 const ROV_OPT_ARG: [u16; 4] = [b'-' as u16, b'O' as u16, b'3' as u16, b'\0' as u16];
 
-const TARGET_HASHES: [[u8; 32]; 11] = [
-    [0x02, 0xc8, 0xfa, 0x72, 0xac, 0x10, 0x47, 0x33, 0xa9, 0x5e, 0x97, 0x2e, 0x70, 0x5e, 0xc1, 0x72, 0x0a, 0x9b, 0xa3, 0x2c, 0x8a, 0x23, 0x13, 0xa1, 0x05, 0x80, 0x4f, 0xb4, 0xf6, 0x8b, 0xf0, 0xe6],
-    [0x2c, 0xae, 0x6c, 0x79, 0x14, 0x03, 0xf5, 0xe5, 0x10, 0xca, 0xa7, 0x13, 0xca, 0xbb, 0x8c, 0x43, 0x29, 0x7c, 0x7f, 0x67, 0x77, 0x7d, 0x6b, 0x3f, 0x7a, 0x17, 0x35, 0x4e, 0x47, 0x9f, 0x3e, 0x74],
-    [0x36, 0x0c, 0xea, 0xbc, 0x2d, 0x22, 0x3e, 0xe0, 0xd3, 0xcb, 0x26, 0x02, 0x08, 0xe4, 0xc3, 0xaf, 0xfa, 0x4c, 0x62, 0x0e, 0x83, 0xce, 0xb5, 0xc3, 0x43, 0x19, 0x14, 0xc1, 0x49, 0xec, 0xe9, 0x89],
-    [0x67, 0x92, 0x30, 0x7f, 0x23, 0x94, 0x59, 0x0a, 0x84, 0x63, 0x62, 0x3c, 0x9f, 0x2e, 0xc7, 0x74, 0x34, 0xf7, 0x4d, 0x49, 0xc1, 0x68, 0x00, 0x91, 0x93, 0x90, 0x03, 0x8a, 0x9a, 0xb3, 0xee, 0x81],
-    [0x73, 0x5f, 0x24, 0x04, 0x82, 0x59, 0x0d, 0x44, 0x14, 0x29, 0xbd, 0x70, 0x26, 0xe2, 0x5b, 0x23, 0x00, 0x2f, 0x36, 0xa7, 0x80, 0x23, 0xb1, 0xc6, 0x84, 0xf6, 0x6c, 0xb6, 0x0e, 0x8c, 0xb8, 0xfb],
-    [0xa6, 0xc6, 0xd4, 0x84, 0x22, 0x14, 0xd6, 0x59, 0xe7, 0xaa, 0x86, 0xc6, 0xe0, 0xed, 0x37, 0xcb, 0xe5, 0xfc, 0x7a, 0x63, 0x20, 0x3d, 0x99, 0x47, 0xbb, 0x44, 0xea, 0x17, 0xea, 0x24, 0x62, 0x75],
-    [0xb2, 0x7d, 0x6b, 0xd8, 0xf8, 0xf9, 0x28, 0x91, 0xeb, 0x5c, 0x76, 0x48, 0x2d, 0xbb, 0x60, 0xeb, 0xe1, 0x8d, 0xb6, 0x02, 0x52, 0xfe, 0xe6, 0x15, 0x02, 0xb7, 0x7d, 0xbf, 0x58, 0xb7, 0x43, 0x58],
-    [0xd3, 0xab, 0x86, 0x35, 0x7a, 0xd5, 0x09, 0x21, 0xc4, 0x1f, 0x3f, 0x13, 0x35, 0xaf, 0xfe, 0x8e, 0x9c, 0x5c, 0x0e, 0x9b, 0x8c, 0xf1, 0xbc, 0x51, 0xa9, 0x2c, 0x5c, 0x34, 0x22, 0x33, 0x26, 0xd9],
-    [0xec, 0xe4, 0x7a, 0x36, 0xa9, 0x6d, 0x2c, 0xf1, 0xf7, 0xa7, 0x3c, 0xd5, 0xfc, 0x4a, 0xb3, 0xad, 0x11, 0x41, 0x55, 0xbd, 0x14, 0x5f, 0xb2, 0xaf, 0x28, 0xca, 0x1c, 0x7a, 0x75, 0x1e, 0xcb, 0x93],
-    [0xed, 0xbe, 0x07, 0x5e, 0x30, 0xd5, 0x82, 0xe7, 0x08, 0x48, 0x3a, 0x7d, 0xf3, 0x78, 0x46, 0x85, 0xaa, 0xb1, 0xa1, 0x8c, 0x42, 0x50, 0x82, 0x51, 0xf2, 0x69, 0x71, 0xd0, 0x99, 0x1f, 0xbb, 0x82],
-    [0xf0, 0xc4, 0x27, 0x95, 0xab, 0x6e, 0x12, 0x92, 0x3a, 0x8e, 0xe4, 0x50, 0xf8, 0xb9, 0xaf, 0x1c, 0x5f, 0x45, 0xa9, 0xa9, 0x45, 0x6d, 0xe3, 0xbb, 0xe6, 0xd6, 0x55, 0x3f, 0x5d, 0x57, 0x97, 0x53],
-];
-static CACHED_POINTERS: [AtomicUsize; 11] = [
-    AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0),
-    AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0),
-    AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0),
-    AtomicUsize::new(0), AtomicUsize::new(0),
-];
-static CACHED_LENGTHS: [AtomicUsize; 11] = [
-    AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0),
-    AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0),
-    AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0),
-    AtomicUsize::new(0), AtomicUsize::new(0),
-];
-static CACHED_STATES: [AtomicUsize; 11] = [
-    AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0),
-    AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0),
-    AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0),
-    AtomicUsize::new(0), AtomicUsize::new(0),
-]; // 0 empty, 1 building, 2 ready, 3 failed
-static WAVE_CACHE_POINTER: AtomicUsize = AtomicUsize::new(0);
-static WAVE_CACHE_LENGTH: AtomicUsize = AtomicUsize::new(0);
-static WAVE_CACHE_STATE: AtomicUsize = AtomicUsize::new(0); // 0 empty, 1 building, 2 ready, 3 failed
 static WAVE_FAIL_STAGE: AtomicUsize = AtomicUsize::new(0);
 static LAST_FAIL_STAGE: AtomicUsize = AtomicUsize::new(0);
 static PIXEL_CACHE_STATE: AtomicUsize = AtomicUsize::new(0);
@@ -424,6 +384,458 @@ unsafe fn compile_rov_pixel_shader(require_expected_hash: bool) -> Option<Patche
 
 pub fn is_rov_pixel_target(hash: &[u8; 32]) -> bool {
     hash == &ROV_PIXEL_SHADER_HASH
+}
+
+// ============================================================================
+// Version-independent DXBC pre-filters and on-the-fly structural matcher
+// (works across game updates such as 1.1.2.0 and 1.3.1 without fixed hashes).
+// ============================================================================
+
+pub fn dxbc_part<'a>(bytes: &'a [u8], tag: &[u8; 4]) -> Option<&'a [u8]> {
+    if bytes.len() < 32 || bytes.get(0..4)? != b"DXBC" {
+        return None;
+    }
+    let part_count = u32::from_le_bytes(bytes.get(28..32)?.try_into().ok()?) as usize;
+    if part_count > 64 {
+        return None;
+    }
+    let table_end = 32usize.checked_add(part_count.checked_mul(4)?)?;
+    if table_end > bytes.len() {
+        return None;
+    }
+    for i in 0..part_count {
+        let off_pos = 32 + i * 4;
+        let part_off = u32::from_le_bytes(bytes.get(off_pos..off_pos + 4)?.try_into().ok()?) as usize;
+        let hdr_end = part_off.checked_add(8)?;
+        if hdr_end > bytes.len() {
+            continue;
+        }
+        if bytes.get(part_off..part_off + 4)? == tag {
+            let size = u32::from_le_bytes(bytes.get(part_off + 4..hdr_end)?.try_into().ok()?) as usize;
+            let data_end = hdr_end.checked_add(size)?;
+            if data_end <= bytes.len() {
+                return Some(&bytes[hdr_end..data_end]);
+            }
+            return None;
+        }
+    }
+    None
+}
+
+pub fn sfi0_flags(bytes: &[u8]) -> Option<u64> {
+    let sfi = dxbc_part(bytes, b"SFI0")?;
+    if sfi.len() < 8 {
+        return None;
+    }
+    Some(u64::from_le_bytes(sfi.get(0..8)?.try_into().ok()?))
+}
+
+pub fn compute_candidate_kind(raw: &[u8]) -> u8 {
+    // 1 = umax32 (Int64Ops), 2 = wave16 (PersistentClusterCulling, non-Shadow)
+    if sfi0_flags(raw).is_some_and(|flags| (flags & 0x8000) != 0) {
+        return 1;
+    }
+    if let Some(psv0) = dxbc_part(raw, b"PSV0") {
+        if contains(psv0, b"PersistentClusterCulling")
+            && !contains(psv0, b"PersistentShadowClusterCulling")
+        {
+            return 2;
+        }
+    }
+    0
+}
+
+pub fn is_dynamic_rov_pixel_candidate(raw: &[u8]) -> bool {
+    if !sfi0_flags(raw).is_some_and(|flags| (flags & 0x8000) != 0) {
+        return false;
+    }
+    let Some(isg1) = dxbc_part(raw, b"ISG1") else { return false; };
+    if !contains(isg1, b"SV_Position") || !contains(isg1, b"MESHLET_ID") {
+        return false;
+    }
+    let Some(psv0) = dxbc_part(raw, b"PSV0") else { return false; };
+    contains(psv0, b"mainPS")
+}
+
+fn parse_u32_ascii(bytes: &[u8]) -> Option<u32> {
+    let mut trimmed = trim_ascii(bytes);
+    if let Some(rest) = trimmed.strip_prefix(b"i32 ") {
+        trimmed = trim_ascii(rest);
+    }
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut value = 0u32;
+    for &b in trimmed {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        value = value.checked_mul(10)?.checked_add((b - b'0') as u32)?;
+    }
+    Some(value)
+}
+
+fn detect_rov_pixel_cb_reg(text: &[u8]) -> Option<u32> {
+    // Verify atomicBinOp.i64 UMax (op 7) on u0 and extract cb0 screenSize regIndex.
+    if !contains(text, b"SV_Position") || !contains(text, b"MESHLET_ID") {
+        return None;
+    }
+    let mut has_u0_umax = false;
+    let mut cb0_reg: Option<u32> = None;
+    let mut offset = 0usize;
+    while offset < text.len() {
+        let (_, end, line) = next_line(text, offset);
+        if let Some(call_at) = find_bytes(line, b"call i64 @dx.op.atomicBinOp.i64(") {
+            let open = call_at + b"call i64 @dx.op.atomicBinOp.i64(".len();
+            if let Some(close_rel) = line[open..].iter().position(|&ch| ch == b')') {
+                let close = open + close_rel;
+                let mut args: [&[u8]; 7] = [&[]; 7];
+                let mut count = 0usize;
+                let mut arg_start = open;
+                for i in open..=close {
+                    if i == close || line[i] == b',' {
+                        if count >= args.len() { break; }
+                        args[count] = trim_ascii(&line[arg_start..i]);
+                        count += 1;
+                        arg_start = i + 1;
+                    }
+                }
+                if count == 7 && args[0] == b"i32 78" && args[2] == b"i32 7" {
+                    if let Some(handle) = ssa_token(args[1]) {
+                        if let Some((_, _, handle_rhs)) = find_definition(text, handle.as_bytes()) {
+                            if let Some(ann) = find_bytes(handle_rhs, b"@dx.op.annotateHandle") {
+                                if let Some(src_h) = ssa_token(&handle_rhs[ann + b"@dx.op.annotateHandle".len()..]) {
+                                    if let Some((_, _, src_rhs)) = definition_rhs(text, &src_h) {
+                                        if contains(src_rhs, b"@dx.op.createHandleFromBinding")
+                                            && contains(src_rhs, b"%dx.types.ResBind { i32 0, i32 0, i32 0, i8 1 }")
+                                        {
+                                            has_u0_umax = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if let Some(call_at) = find_bytes(line, b"call %dx.types.CBufRet.f32 @dx.op.cbufferLoadLegacy.f32(") {
+            let open = call_at + b"call %dx.types.CBufRet.f32 @dx.op.cbufferLoadLegacy.f32(".len();
+            if let Some(close_rel) = line[open..].iter().position(|&ch| ch == b')') {
+                let close = open + close_rel;
+                let mut args: [&[u8]; 3] = [&[]; 3];
+                let mut count = 0usize;
+                let mut arg_start = open;
+                for i in open..=close {
+                    if i == close || line[i] == b',' {
+                        if count >= args.len() { break; }
+                        args[count] = trim_ascii(&line[arg_start..i]);
+                        count += 1;
+                        arg_start = i + 1;
+                    }
+                }
+                if count == 3 && args[0] == b"i32 59" {
+                    if let Some(reg) = parse_u32_ascii(args[2]) {
+                        if reg <= 255 {
+                            if let Some(handle) = ssa_token(args[1]) {
+                                if let Some((_, _, handle_rhs)) = find_definition(text, handle.as_bytes()) {
+                                    if let Some(ann) = find_bytes(handle_rhs, b"@dx.op.annotateHandle") {
+                                        if let Some(src_h) = ssa_token(&handle_rhs[ann + b"@dx.op.annotateHandle".len()..]) {
+                                            if let Some((_, _, src_rhs)) = definition_rhs(text, &src_h) {
+                                                if contains(src_rhs, b"@dx.op.createHandleFromBinding")
+                                                    && contains(src_rhs, b"%dx.types.ResBind { i32 0, i32 0, i32 0, i8 2 }")
+                                                {
+                                                    if cb0_reg.is_none() || reg == 23 {
+                                                        cb0_reg = Some(reg);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        offset = end;
+    }
+    if has_u0_umax { cb0_reg } else { None }
+}
+
+unsafe fn compile_rov_pixel_shader_for_reg(reg: u32) -> Option<PatchedShader> {
+    if reg == 23 {
+        return compile_rov_pixel_shader(true);
+    }
+    let needle = b"packoffset(c23.x)";
+    let pos = find_bytes(ROV_PIXEL_HLSL, needle)?;
+    let mut hlsl_buf = [0u8; 2048];
+    let mut at = 0usize;
+    let prefix = &ROV_PIXEL_HLSL[..pos];
+    let suffix = &ROV_PIXEL_HLSL[pos + needle.len()..];
+    if prefix.len() + 32 + suffix.len() > hlsl_buf.len() {
+        return None;
+    }
+    hlsl_buf[at..at + prefix.len()].copy_from_slice(prefix);
+    at += prefix.len();
+    hlsl_buf[at..at + 12].copy_from_slice(b"packoffset(c");
+    at += 12;
+    let mut digits = [0u8; 10];
+    let mut dpos = digits.len();
+    let mut v = reg;
+    if v == 0 {
+        dpos -= 1;
+        digits[dpos] = b'0';
+    } else {
+        while v > 0 {
+            dpos -= 1;
+            digits[dpos] = b'0' + (v % 10) as u8;
+            v /= 10;
+        }
+    }
+    let dlen = digits.len() - dpos;
+    hlsl_buf[at..at + dlen].copy_from_slice(&digits[dpos..]);
+    at += dlen;
+    hlsl_buf[at..at + 3].copy_from_slice(b".x)");
+    at += 3;
+    hlsl_buf[at..at + suffix.len()].copy_from_slice(suffix);
+    at += suffix.len();
+
+    let context = DxcContext::new()?;
+    let compile = method::<Compile>(context.compiler.0, 3)?;
+    let source = DxcBuffer {
+        ptr: hlsl_buf.as_ptr() as *const c_void,
+        size: at,
+        encoding: 65001,
+    };
+    let arguments: [*const u16; 5] = [
+        ROV_ARG_T.as_ptr(),
+        ROV_ARG_PROFILE.as_ptr(),
+        ROV_ARG_E.as_ptr(),
+        ROV_ARG_ENTRY.as_ptr(),
+        ROV_OPT_ARG.as_ptr(),
+    ];
+    let mut operation = ComPtr::null();
+    if compile(
+        context.compiler.0,
+        &source,
+        arguments.as_ptr(),
+        arguments.len() as u32,
+        ptr::null_mut(),
+        &IID_IDXC_RESULT,
+        operation.out(),
+    ) < 0
+        || operation.0.is_null()
+        || !operation_succeeded(operation.0)
+    {
+        return None;
+    }
+    let candidate = result_blob(operation.0)?;
+    let (candidate_bytes, candidate_length) = blob_data(candidate.0)?;
+    let validate = method::<Validate>(context.validator.0, 3)?;
+    let mut validation_operation = ComPtr::null();
+    if validate(context.validator.0, candidate.0, 0, validation_operation.out()) < 0
+        || validation_operation.0.is_null()
+        || !operation_succeeded(validation_operation.0)
+    {
+        return None;
+    }
+    let allocation = VirtualAlloc(ptr::null_mut(), candidate_length, 0x3000, 0x04);
+    if allocation.is_null() {
+        return None;
+    }
+    ptr::copy_nonoverlapping(candidate_bytes, allocation as *mut u8, candidate_length);
+    Some(PatchedShader {
+        allocation,
+        length: candidate_length,
+        owned: true,
+    })
+}
+
+unsafe fn transform_rov_pixel_dynamic(bytecode: *const u8, bytecode_length: usize) -> Option<PatchedShader> {
+    if bytecode.is_null()
+        || bytecode_length < 4
+        || bytecode_length > 67_108_864
+        || ptr::read_unaligned(bytecode as *const u32) != u32::from_le_bytes(*b"DXBC")
+    {
+        return None;
+    }
+    let context = DxcContext::new()?;
+    let disassemble = method::<Disassemble>(context.compiler.0, 4)?;
+    let input = DxcBuffer { ptr: bytecode as *const c_void, size: bytecode_length, encoding: 0 };
+    let mut operation = ComPtr::null();
+    if disassemble(context.compiler.0, &input, &IID_IDXC_RESULT, operation.out()) < 0
+        || operation.0.is_null()
+        || !operation_succeeded(operation.0)
+    {
+        return None;
+    }
+    let blob = result_blob(operation.0)?;
+    let (text_ptr, mut text_len) = blob_data(blob.0)?;
+    while text_len > 0 && *text_ptr.add(text_len - 1) == 0 {
+        text_len -= 1;
+    }
+    if text_len == 0 || text_len > 4_194_304 {
+        return None;
+    }
+    let text = slice::from_raw_parts(text_ptr, text_len);
+    let cb_reg = detect_rov_pixel_cb_reg(text)?;
+    compile_rov_pixel_shader_for_reg(cb_reg)
+}
+
+const DYN_CACHE_CAP: usize = 64;
+
+struct DynCacheEntry {
+    state: AtomicUsize, // 0 empty, 1 building, 2 patched, 3 skipped/failed
+    ptr: AtomicUsize,
+    len: AtomicUsize,
+    kind: u8,
+    hash: [u8; 32],
+}
+
+impl DynCacheEntry {
+    const fn new() -> Self {
+        Self {
+            state: AtomicUsize::new(0),
+            ptr: AtomicUsize::new(0),
+            len: AtomicUsize::new(0),
+            kind: 0,
+            hash: [0u8; 32],
+        }
+    }
+}
+
+static DYN_CACHE_LOCK: AtomicUsize = AtomicUsize::new(0);
+static mut DYN_CACHE: [DynCacheEntry; DYN_CACHE_CAP] = [const { DynCacheEntry::new() }; DYN_CACHE_CAP];
+
+fn dyn_hash_slot(hash: &[u8; 32], kind: u8) -> usize {
+    let mut v = 0xcbf29ce484222325u64 ^ kind as u64;
+    for &b in hash {
+        v ^= b as u64;
+        v = v.wrapping_mul(0x100000001b3);
+    }
+    (v as usize) & (DYN_CACHE_CAP - 1)
+}
+
+unsafe fn dyn_claim_or_find(hash: &[u8; 32], kind: u8) -> Option<(usize, bool)> {
+    while DYN_CACHE_LOCK.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        spin_loop();
+    }
+    let start = dyn_hash_slot(hash, kind);
+    let mut result = None;
+    for probe in 0..DYN_CACHE_CAP {
+        let idx = (start + probe) & (DYN_CACHE_CAP - 1);
+        let entry = &mut *ptr::addr_of_mut!(DYN_CACHE[idx]);
+        let st = entry.state.load(Ordering::Acquire);
+        if st == 0 {
+            entry.hash = *hash;
+            entry.kind = kind;
+            entry.state.store(1, Ordering::Release);
+            result = Some((idx, true));
+            break;
+        }
+        if entry.kind == kind && entry.hash == *hash {
+            result = Some((idx, false));
+            break;
+        }
+    }
+    DYN_CACHE_LOCK.store(0, Ordering::Release);
+    result
+}
+
+pub unsafe fn dynamic_rov_pixel_replacement(hash: &[u8; 32], raw: &[u8]) -> Option<&'static [u8]> {
+    if hash == &ROV_PIXEL_SHADER_HASH {
+        return rov_pixel_replacement();
+    }
+    if !is_dynamic_rov_pixel_candidate(raw) {
+        return None;
+    }
+    let (slot, owner) = dyn_claim_or_find(hash, 3)?;
+    let entry = &*ptr::addr_of!(DYN_CACHE[slot]);
+    if owner {
+        let Some(mut generated) = transform_rov_pixel_dynamic(raw.as_ptr(), raw.len()) else {
+            entry.state.store(3, Ordering::Release);
+            return None;
+        };
+        let pointer = generated.allocation as usize;
+        let length = generated.length;
+        if pointer == 0 || length == 0 {
+            entry.state.store(3, Ordering::Release);
+            return None;
+        }
+        generated.owned = false;
+        entry.len.store(length, Ordering::Release);
+        entry.ptr.store(pointer, Ordering::Release);
+        entry.state.store(2, Ordering::Release);
+        return Some(slice::from_raw_parts(pointer as *const u8, length));
+    }
+    loop {
+        match entry.state.load(Ordering::Acquire) {
+            2 => {
+                let pointer = entry.ptr.load(Ordering::Acquire) as *const u8;
+                let length = entry.len.load(Ordering::Acquire);
+                if pointer.is_null() || length == 0 { return None; }
+                return Some(slice::from_raw_parts(pointer, length));
+            }
+            3 => return None,
+            _ => spin_loop(),
+        }
+    }
+}
+
+pub unsafe fn transform_dynamic_compute(
+    hash: &[u8; 32],
+    kind: u8,
+    bytecode: *const c_void,
+    bytecode_length: usize,
+) -> Option<PatchedShader> {
+    if kind != 1 && kind != 2 {
+        return None;
+    }
+    let (slot, owner) = dyn_claim_or_find(hash, kind)?;
+    let entry = &*ptr::addr_of!(DYN_CACHE[slot]);
+    if owner {
+        let generated = if kind == 2 {
+            transform_wave_shader(bytecode as *const u8, bytecode_length)
+        } else {
+            transform_shader(bytecode as *const u8, bytecode_length)
+        };
+        let Some(mut generated) = generated else {
+            entry.state.store(3, Ordering::Release);
+            return None;
+        };
+        let pointer = generated.allocation as usize;
+        let length = generated.length;
+        if pointer == 0 || length == 0 {
+            entry.state.store(3, Ordering::Release);
+            return None;
+        }
+        generated.owned = false;
+        entry.len.store(length, Ordering::Release);
+        entry.ptr.store(pointer, Ordering::Release);
+        entry.state.store(2, Ordering::Release);
+        return Some(PatchedShader {
+            allocation: pointer as *mut c_void,
+            length,
+            owned: false,
+        });
+    }
+    loop {
+        match entry.state.load(Ordering::Acquire) {
+            2 => {
+                let pointer = entry.ptr.load(Ordering::Acquire);
+                let length = entry.len.load(Ordering::Acquire);
+                if pointer == 0 || length == 0 { return None; }
+                return Some(PatchedShader {
+                    allocation: pointer as *mut c_void,
+                    length,
+                    owned: false,
+                });
+            }
+            3 => return None,
+            _ => spin_loop(),
+        }
+    }
 }
 
 pub fn rov_pixel_replacement() -> Option<&'static [u8]> {
@@ -923,6 +1335,12 @@ unsafe fn rewrite_wave_size_ir(
     let entry_id = match last_numeric_metadata_reference(entries_rhs) { Some(v) => v, None => { WAVE_FAIL_STAGE.store(202, Ordering::Release); return None; } };
     let (_, _, entry_rhs) = match find_definition(text, entry_id) { Some(v) => v, None => { WAVE_FAIL_STAGE.store(203, Ordering::Release); return None; } };
     if !contains(entry_rhs, b"PersistentClusterCulling") { WAVE_FAIL_STAGE.store(204, Ordering::Release); return None; }
+    // Patch only the lightweight PersistentClusterCulling variant (a1cf-class: 7 atomicBinOp.i32 calls in 1.1.2.0).
+    // Skipping the heavy variant (bde8-class: 12 calls) avoids the V16-style DEVICE_HUNG crash before menu.
+    if count_occurrences(text, b"call i32 @dx.op.atomicBinOp.i32(") > 9 {
+        WAVE_FAIL_STAGE.store(216, Ordering::Release);
+        return None;
+    }
     let properties_id = match last_numeric_metadata_reference(entry_rhs) { Some(v) => v, None => { WAVE_FAIL_STAGE.store(205, Ordering::Release); return None; } };
     let (_, _, properties_rhs) = match find_definition(text, properties_id) { Some(v) => v, None => { WAVE_FAIL_STAGE.store(206, Ordering::Release); return None; } };
     let property_marker = b"i32 11, !";
@@ -954,16 +1372,6 @@ fn format_metadata_name(id: &[u8], output: &mut [u8; 24]) -> Option<usize> {
     output[0] = b'!';
     output[1..1 + id.len()].copy_from_slice(id);
     Some(1 + id.len())
-}
-
-pub fn target_index(hash: &[u8; 32]) -> Option<usize> {
-    TARGET_HASHES.iter().position(|candidate| candidate == hash)
-}
-
-pub fn is_wave_size_target(hash: &[u8; 32]) -> bool { hash == &WAVE_SIZE_SHADER_HASH }
-
-pub fn is_target(hash: &[u8; 32]) -> bool {
-    target_index(hash).is_some() || is_wave_size_target(hash)
 }
 
 struct ScratchBuffers {
@@ -1760,86 +2168,6 @@ unsafe fn transform_wave_shader(bytecode: *const u8, bytecode_length: usize) -> 
     };
     output[4..20].copy_from_slice(&checksum);
     Some(PatchedShader { allocation, length: candidate_length, owned: true })
-}
-
-pub unsafe fn transform_target(
-    hash: &[u8; 32],
-    bytecode: *const c_void,
-    bytecode_length: usize,
-) -> Option<PatchedShader> {
-    if is_wave_size_target(hash) {
-        loop {
-            match WAVE_CACHE_STATE.load(Ordering::Acquire) {
-                2 => {
-                    let pointer = WAVE_CACHE_POINTER.load(Ordering::Acquire);
-                    let length = WAVE_CACHE_LENGTH.load(Ordering::Acquire);
-                    if pointer == 0 || length == 0 { return None; }
-                    return Some(PatchedShader {
-                        allocation: pointer as *mut c_void,
-                        length,
-                        owned: false,
-                    });
-                }
-                3 => return None,
-                1 => spin_loop(),
-                _ => {
-                    if WAVE_CACHE_STATE.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-                        let Some(mut generated) = transform_wave_shader(bytecode as *const u8, bytecode_length) else {
-                            WAVE_CACHE_STATE.store(3, Ordering::Release);
-                            return None;
-                        };
-                        let pointer = generated.allocation as usize;
-                        let length = generated.length;
-                        if pointer == 0 || length == 0 {
-                            WAVE_CACHE_STATE.store(3, Ordering::Release);
-                            return None;
-                        }
-                        WAVE_CACHE_LENGTH.store(length, Ordering::Release);
-                        WAVE_CACHE_POINTER.store(pointer, Ordering::Release);
-                        generated.owned = false;
-                        WAVE_CACHE_STATE.store(2, Ordering::Release);
-                        return Some(generated);
-                    }
-                }
-            }
-        }
-    }
-    let cache_index = target_index(hash)?;
-    loop {
-        match CACHED_STATES[cache_index].load(Ordering::Acquire) {
-            2 => {
-                let pointer = CACHED_POINTERS[cache_index].load(Ordering::Acquire);
-                let length = CACHED_LENGTHS[cache_index].load(Ordering::Acquire);
-                if pointer == 0 || length == 0 { return None; }
-                return Some(PatchedShader {
-                    allocation: pointer as *mut c_void,
-                    length,
-                    owned: false,
-                });
-            }
-            3 => return None,
-            1 => spin_loop(),
-            _ => {
-                if CACHED_STATES[cache_index].compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-                    let Some(mut generated) = transform_shader(bytecode as *const u8, bytecode_length) else {
-                        CACHED_STATES[cache_index].store(3, Ordering::Release);
-                        return None;
-                    };
-                    let pointer = generated.allocation as usize;
-                    let length = generated.length;
-                    if pointer == 0 || length == 0 {
-                        CACHED_STATES[cache_index].store(3, Ordering::Release);
-                        return None;
-                    }
-                    CACHED_LENGTHS[cache_index].store(length, Ordering::Release);
-                    CACHED_POINTERS[cache_index].store(pointer, Ordering::Release);
-                    generated.owned = false;
-                    CACHED_STATES[cache_index].store(2, Ordering::Release);
-                    return Some(generated);
-                }
-            }
-        }
-    }
 }
 
 // Development-only export. The test export definition exposes this so the in-DLL DXC

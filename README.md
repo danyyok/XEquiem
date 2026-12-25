@@ -9,7 +9,7 @@ The proxy forwards the normal D3D12 exports to Windows and intercepts selected g
 
 ## Compatibility
 
-- Windows x64 and your legal copy of full game; tested with executable version `1.1.2.0` on Intel Iris Xe.
+- Windows x64 and your legal copy of full game; tested with executable version `1.1.2.0` and latest `1.3.2.0` on Intel Iris Xe (i7-1165G7)
 - Matching uses exact shader hashes. Other game updates or shader variants may not match.
 
 
