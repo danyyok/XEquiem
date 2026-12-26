@@ -1,44 +1,46 @@
 # XEquiem - REquiem Iris Xe D3D12 compatibility proxy (Xe-LP)
 <img width="2600" height="744" alt="XEquiem" src="https://github.com/user-attachments/assets/c94dc709-1577-496b-b98b-0e45985eb9fc" />
-A Windows x64 d3d12.dll proxy for Resident Evil Requiem on Intel Iris Xe
+A Windows x64 d3d12.dll proxy for Resident Evil Requiem on Intel Iris Xe.
+
+> Note: If you only want to play the game, you do not need to build from source - use a prebuilt binary from an official release. The Build section is only for developers.
+
 
 ## What it does
 
-The proxy forwards the normal D3D12 exports to Windows and intercepts selected graphics-pipeline creation calls. For a small allowlist of observed shader hashes, it rewrites selected DXIL operations at runtime, compiles a replacement visibility pixel shader, validates the generated containers, and repairs their DXBC checksums. Unrecognized shaders pass through unchanged.
-
+The proxy forwards standard D3D12 calls to Windows while intercepting pipeline creation. At runtime, it patches incompatible DXIL shaders, validates and repairs the modified containers, replaces unsupported shaders with safe fallbacks, and falls back to direct pipeline creation when needed.
 
 ## Compatibility
 
-- Windows x64 and your legal copy of full game; tested with executable version `1.1.2.0` and latest `1.3.2.0` on Intel Iris Xe (i7-1165G7)
-- Matching uses exact shader hashes. Other game updates or shader variants may not match.
+- Windows x64 and a legal copy of the full game; tested with executable version `1.1.2.0` and `1.3.2.0` on Intel Iris Xe (i7-1165G7)
 
 
 ## Requirements
 
+### For players 
 - Intel Xe-LP GPU (targeted at 11th–14th gen Intel Core integrated graphics; primarily tested on Iris Xe)
-- Windows x64
-- `dxcompiler.dll` and `dxil.dll` placed next to `d3d12.dll` (not included; obtain them from an official Microsoft DirectX Shader Compiler Distribution release)
-- `rustup` with the `x86_64-pc-windows-msvc` target and its `rust-lld.exe` linker to build
-- `dxc.exe` with `dxil.dll` beside it (via `DXC_PATH`, `PATH`) when passing `-RebuildNopShaders` or when precompiled `.dxil` files are absent
+- dxc_*.zip\bin\x64\dxcompiler.dll & dxil.dll placed next to d3d12.dll (not included; download them from an official [Microsoft DirectX Shader Compiler Distribution release](https://github.com/microsoft/DirectXShaderCompiler/releases/latest))
 
+
+### For building from source
+- rustup with the x86_64-pc-windows-msvc target and its rust-lld.exe linker
+- dxc.exe with dxil.dll beside it (via DXC_PATH or PATH) when passing -RebuildNopShaders or when precompiled .dxil files are absent
+
+## Install
+
+1. Copy `d3d12.dll` (from an official release, or `build\d3d12.dll` if you built it) next to `re9.exe`
+2. Copy the required DXC runtime files dxcompiler.dll and dxil.dll next to it
+3. Start the game.
+To remove the proxy, close the game and delete `d3d12.dll`
 
 ## Build
 
-Run from the repository root in PowerShell(or RMB on the build file in explorer and choose "Execute in PowerShell"):
+Run from the repository root in PowerShell (or RMB on the build file in explorer and choose "Run with PowerShell"):
 
 ```powershell
 .\build.ps1
 ```
 
 The resulting proxy is `build\d3d12.dll`.
-
-## Install
-
-1. Copy `build\d3d12.dll` beside `re9.exe`.
-2. Copy the required DXC runtime files `dxcompiler.dll` and `dxil.dll` beside it.
-3. Start the game. 
-To remove the proxy, close the game and delete `d3d12.dll`.
-
 
 
 ## License
